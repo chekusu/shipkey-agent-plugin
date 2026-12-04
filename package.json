@@ -1,0 +1,13 @@
+{
+  "name": "shipkey-agent-plugin",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "vendor": "sh scripts/vendor.sh",
+    "test": "bun test ./plugins"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  }
+}
