@@ -1,6 +1,6 @@
 ---
 name: shipkey
-description: Get API keys the safe way through the person's shipkey deployment. Use when a task needs a model or media API key, a Cloudflare token or another secret and the person uses shipkey; when a deploy or a log says "Waiting for a passkey approval"; when they ask for an approval link, a QR code or a link that opens the shipkey app; when they want the shipkey phone app or want to pair it with their issuer; or when they ask you to set up or check their shipkey gateway.
+description: Get API keys the safe way through the person's shipkey deployment. Use when a task needs a model or media API key, a Cloudflare token or another secret and the person uses shipkey; when a deploy or a log says "Waiting for a passkey approval"; when they ask for an approval link, a QR code or a link that opens the shipkey app; when they want the shipkey phone app or want to pair it with their issuer; when they ask to list or change the key pools behind their gateway (gifted credit, plan keys, paid keys); or when they ask you to set up or check their shipkey gateway.
 ---
 
 # shipkey
@@ -89,6 +89,29 @@ the phone as notifications and wait in the app's inbox. The person opens it on t
 confirms once with their passkey. Pairing approves nothing: every request still needs their passkey. If it says the
 issuer has no pairing page, their issuer is older; the app is then opened by a link, a scanned QR code, or a pasted
 link or check code.
+
+## Key pools
+
+A deployment can put several keys of one provider behind one gateway route: subscription plans, gifted credit
+(Fish Audio, OpenAI and others hand out credit that expires), and paid keys. The gateway uses plans first, then the
+credit that runs out first, then paid keys, and moves on when a key is rate limited or out of quota. Test pools and
+production pools never mix: a dev environment's grant only reaches test pools. You keep the pool list in order; the
+person approves every change with their passkey.
+
+```
+shipkey-agent pool list                                   # the pools, their members, credit, expiry, terms
+shipkey-agent pool add --pool fish-test --provider fish --origin test --id gift-dec --secret FISH_GIFT_1 \
+  --kind credit --expires 2027-01-31 --credit "10 USD" --terms "<terms URL> checked 2026-12-04"
+shipkey-agent pool set --pool fish-test --id gift-dec --pause          # or --resume, --kind, --weight, --clear expires
+shipkey-agent pool remove --pool fish-test --id gift-dec
+shipkey-agent pool wait                                   # the last change: approved, rejected or still waiting
+```
+
+`add`, `set` and `remove` print a check code and a link (exit `2`): give both to the person, as for a grant, then
+`pool wait`. `--secret` is the *name* of a key the gateway already holds (its `GATEWAY_KEYS` or `POOL_SECRETS`), never a
+key value: if the person wants a new key in a pool, they add the key to the gateway first. Before you add gifted
+credit or a plan key, check the provider's terms allow it to be used this way and note what you checked in `--terms`.
+Never put a consumer subscription's login (a Claude Pro or Max sign-in, say) in a pool: only API keys.
 
 ## Setting up a deployment
 

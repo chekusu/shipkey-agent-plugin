@@ -4,7 +4,7 @@
 // the shipkey app on their phone, and as a QR code), collects the grant once they approved it with a passkey, and
 // points SDKs at the gateway with the short-lived gateway token.
 //
-//   setup --issuer <url> [--gateway <url>] [--env <name>] [--profile <name>] [--app-url <url>]
+//   setup --issuer <url> [--gateway <url>] [--provisioner <url>] [--env <name>] [--profile <name>] [--app-url <url>]
 //   request [--note <text>] [--enroll-code <code>] [--open]      ask for a grant; prints the check code and the link
 //   wait [--timeout <seconds>]                                   until the owner decided
 //   ensure [--wait <seconds>]                                    a live grant: reuse, renew, collect or ask
@@ -17,6 +17,7 @@
 //   app [--open]                                                 how the owner gets the shipkey app
 //   pair [--open]                                                the link that pairs the app with the issuer
 //   forget                                                       drop the local grant and request
+//   pool list | add | set | remove | status | wait               the deployment's key pools, changed with the owner's passkey
 //
 // Everywhere: --json for a machine-readable answer, --no-qr, --qr-svg <file>, --invert (QR for a light background).
 //
@@ -30,7 +31,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { qrSvg, qrText } from "./qr.mjs";
 
-export const VERSION = "0.1.1";
+export const VERSION = "0.2.0";
 const APP_SOURCE = "https://github.com/chekusu/shipkey-ios";
 const DOCS = "https://github.com/chekusu/shipkey#keys-for-cloud-agents-gateway-and-issuer";
 
@@ -45,6 +46,7 @@ export const PROVIDERS = {
   elevenlabs: { key: "ELEVENLABS_API_KEY", base: "ELEVENLABS_BASE_URL", path: "" },
   ark: { key: "ARK_API_KEY", base: "ARK_BASE_URL", path: "/api/v3" },
   fish: { key: "FISH_AUDIO_KEY", base: "FISH_AUDIO_BASE_URL", path: "" },
+  anthropic: { key: "ANTHROPIC_API_KEY", base: "ANTHROPIC_BASE_URL", path: "" },
   fal: { key: "FAL_KEY", base: "FAL_RUN_URL", path: "" },
   "fal-queue": { key: "FAL_KEY", base: "FAL_QUEUE_URL", path: "" },
   "fal-rest": { key: "FAL_KEY", base: "FAL_REST_URL", path: "" },
@@ -186,6 +188,7 @@ function config({ required = true } = {}) {
     rpId: same ? saved.rpId ?? null : null,
     apps: same ? saved.apps ?? [] : [],
     deployApprovals: same ? saved.deployApprovals ?? null : null,
+    provisioner: process.env.SHIPKEY_PROVISIONER ? baseUrl(process.env.SHIPKEY_PROVISIONER, "SHIPKEY_PROVISIONER") : same ? saved.provisioner ?? null : null,
     gateway: process.env.SHIPKEY_GATEWAY ? baseUrl(process.env.SHIPKEY_GATEWAY, "SHIPKEY_GATEWAY") : same ? saved.gateway ?? null : null,
     env: process.env.SHIPKEY_ENV || saved.env || envName(),
     profile: process.env.SHIPKEY_PROFILE || saved.profile || null,
@@ -430,6 +433,207 @@ function liveGrant(cfg) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Key pools: several keys of one provider behind one gateway route, kept by the deployment's provisioner. An agent
+// with a live gateway token reads them and proposes one change at a time; the owner approves it with a passkey.
+
+/** The provisioner the issuer names, taken only on the issuer's own origin. */
+function provisionerOf(value, origin) {
+  if (typeof value !== "string") return null;
+  try {
+    const url = baseUrl(value, "the issuer's provisioner");
+    return new URL(url).origin === origin ? url : null;
+  } catch { return null; }
+}
+
+function provisionerFor(cfg) {
+  if (!cfg.provisioner) {
+    throw new Failure("no_provisioner", "This deployment names no provisioner. Run `setup` again (a newer issuer names it), or: setup --issuer <issuer> --provisioner https://<host>/provision");
+  }
+  return cfg.provisioner;
+}
+
+const POOL_TEXT = { account: "account", credit: "credit", window: "window", limit: "limit", terms: "terms", note: "note" };
+export const POOL_KINDS = ["plan", "credit", "paid"];
+
+/** Member fields from flags: --kind --account --weight --expires --credit --window --limit --terms --note --pause --resume --clear <field>. */
+export function memberFields(flags, { clearing = false } = {}) {
+  const fields = {};
+  if (flags.kind !== undefined) {
+    if (!POOL_KINDS.includes(flags.kind)) throw new Failure("usage", "--kind plan, credit or paid", 2);
+    fields.kind = flags.kind;
+  }
+  if (flags.weight !== undefined) {
+    const weight = Number(flags.weight);
+    if (!(weight > 0 && weight <= 1000)) throw new Failure("usage", "--weight: a number above 0, at most 1000", 2);
+    fields.weight = weight;
+  }
+  if (flags.expires !== undefined) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(flags.expires)) throw new Failure("usage", "--expires: the date the credit runs out, YYYY-MM-DD", 2);
+    fields.creditExpires = flags.expires;
+  }
+  for (const [flag, field] of Object.entries(POOL_TEXT)) if (flags[flag] !== undefined) fields[field] = String([flags[flag]].flat().at(-1));
+  if (flags.pause && flags.resume) throw new Failure("usage", "--pause or --resume, not both", 2);
+  if (flags.pause) fields.paused = true;
+  if (flags.resume) fields.paused = clearing ? null : undefined;
+  if (clearing) {
+    const names = { expires: "creditExpires", creditExpires: "creditExpires", paused: "paused", ...Object.fromEntries(["account", "weight", "credit", "window", "limit", "terms", "note"].map((n) => [n, n])) };
+    for (const name of [flags.clear ?? []].flat()) {
+      if (!Object.hasOwn(names, name)) throw new Failure("usage", `--clear: one of ${Object.keys(names).join(", ")}`, 2);
+      fields[names[name]] = null;
+    }
+  }
+  for (const key of Object.keys(fields)) if (fields[key] === undefined) delete fields[key];
+  return fields;
+}
+
+/** The change `pool add|set|remove` proposes, as the provisioner takes it. */
+export function poolChange(op, flags) {
+  const need = (name) => {
+    const value = flags[name];
+    if (typeof value !== "string" || !value) throw new Failure("usage", `pool ${op} needs --${name}`, 2);
+    return value;
+  };
+  const reason = flags.reason ? { note: String(flags.reason).slice(0, 200) } : {};
+  if (op === "add") {
+    const origin = need("origin");
+    if (origin !== "test" && origin !== "prod") throw new Failure("usage", "--origin test or prod", 2);
+    const member = { id: need("id"), secret: need("secret"), ...memberFields(flags) };
+    if (!member.kind) throw new Failure("usage", "pool add needs --kind plan, credit or paid", 2);
+    return { op, pool: need("pool"), provider: need("provider"), origin, member, ...reason };
+  }
+  if (op === "set") {
+    if (flags.secret !== undefined) throw new Failure("usage", "A member's secret is not changed: remove it and add the new one", 2);
+    const fields = memberFields(flags, { clearing: true });
+    if (!Object.keys(fields).length) throw new Failure("usage", "pool set: what to change (--kind, --weight, --expires, --credit, --pause, --resume, --clear <field>, …)", 2);
+    return { op, pool: need("pool"), member: need("id"), fields, ...reason };
+  }
+  if (op === "remove") return { op, pool: need("pool"), member: need("id"), ...reason };
+  throw new Failure("usage", `pool ${op}?`, 2);
+}
+
+function describeChange(change) {
+  if (change.op === "add") {
+    const m = change.member;
+    return `add ${m.id} (${m.kind}, secret ${m.secret}${m.creditExpires ? `, credit until ${m.creditExpires}` : ""}) to ${change.pool}, the ${change.origin} pool for ${change.provider}`;
+  }
+  if (change.op === "set") return `change ${change.member} in ${change.pool}: ${Object.entries(change.fields).map(([k, v]) => (v === null ? `drop ${k}` : `${k} ${v}`)).join(", ")}`;
+  return `remove ${change.member} from ${change.pool}`;
+}
+
+function poolLines(pools) {
+  const names = Object.keys(pools ?? {}).sort();
+  if (!names.length) return ["No pools yet. Propose one: pool add --pool <name> --provider <route> --origin test|prod --id <member> --secret <gateway secret> --kind plan|credit|paid"];
+  const today = new Date().toISOString().slice(0, 10);
+  const lines = [];
+  for (const name of names) {
+    const pool = pools[name];
+    lines.push(`${name}: ${pool.provider}, ${pool.origin}`);
+    for (const m of pool.members ?? []) {
+      const notes = [
+        m.kind,
+        m.account && `account ${m.account}`,
+        m.weight && m.weight !== 1 && `weight ${m.weight}`,
+        m.credit && `credit ${m.credit}`,
+        m.creditExpires && (m.creditExpires < today ? `credit ran out ${m.creditExpires}` : `until ${m.creditExpires}`),
+        m.window && `window ${m.window}`,
+        m.limit && `limit ${m.limit}`,
+        m.paused && "PAUSED"
+      ].filter(Boolean);
+      lines.push(`  ${String(m.id).padEnd(16)} ${String(m.secret).padEnd(22)} ${notes.join(", ")}`);
+      if (m.terms) lines.push(`  ${"".padEnd(16)} terms: ${m.terms}`);
+      if (m.note) lines.push(`  ${"".padEnd(16)} note: ${m.note}`);
+    }
+  }
+  return lines;
+}
+
+const poolAuth = (grant) => ({ authorization: `Bearer ${grant.gatewayToken}` });
+
+function gatewayGrant(cfg) {
+  const grant = liveGrant(cfg);
+  if (!grant.gatewayToken) throw new Failure("no_gateway_token", "This grant has no gateway token, and the provisioner knows an agent by it. Ask for a grant that includes the gateway.", 3);
+  return grant;
+}
+
+async function poolChangeState(cfg, id) {
+  const answer = await http("GET", `${provisionerFor(cfg)}/pools/changes/${encodeURIComponent(id)}`);
+  if (answer.status !== 200 || !answer.data?.status) throw refuse(answer, "The provisioner");
+  return answer.data;
+}
+
+function reportChange(flags, state) {
+  const words = {
+    pending: "waits for the owner's passkey",
+    approved: `is approved: the pools are at version ${state.version}`,
+    rejected: "was rejected; nothing changed",
+    lapsed: "lapsed without an answer; nothing changed",
+    failed: "could not be applied"
+  };
+  const extra = state.error === "store_pending"
+    ? " The gateway's copy is written on the provisioner's next scheduled run (within minutes)."
+    : state.error && state.status !== "approved" ? ` (${state.error})` : "";
+  say(flags, state, `Change ${state.id} ${words[state.status] ?? `is ${state.status}`}.${extra}`);
+  return state.status === "pending" ? 2 : state.status === "approved" ? 0 : 1;
+}
+
+const poolCommands = {
+  list: async (cfg, flags) => {
+    const answer = await http("GET", `${provisionerFor(cfg)}/pools`, { headers: poolAuth(gatewayGrant(cfg)) });
+    if (answer.status !== 200 || !answer.data?.pools) throw refuse(answer, "The provisioner");
+    const { version, updatedAt, pools } = answer.data;
+    say(flags, answer.data, [`Key pools, version ${version}${updatedAt ? ` (changed ${updatedAt})` : ""}:`, "", ...poolLines(pools)].join("\n"));
+    return 0;
+  },
+
+  propose: async (cfg, flags, op) => {
+    const change = poolChange(op, flags);
+    const provisioner = provisionerFor(cfg);
+    const answer = await http("POST", `${provisioner}/pools/changes`, { headers: poolAuth(gatewayGrant(cfg)), body: change });
+    if (answer.status !== 200 || !answer.data?.change?.id) throw refuse(answer, "The provisioner");
+    const { change: made, code, approveUrl, notified } = answer.data;
+    write("pool-change.json", { issuer: cfg.issuer, provisioner, id: made.id, code, approveUrl, at: new Date().toISOString() });
+    // The link as the provisioner gives it (its email says the same), once it is a check-code link on its own origin.
+    const given = parseLink(approveUrl, { loopback: true });
+    if (!given || given.kind !== "grant" || given.value !== checkCode(code) || given.origin !== new URL(provisioner).origin) {
+      throw new Failure("bad_answer", "The provisioner's approval link is not one for this change on its own address");
+    }
+    const link = String(approveUrl).trim();
+    // The provisioner's page decides pool changes; the app opens it like any page.
+    const shown = present({ issuer: provisioner, apps: [] }, link, flags, [
+      `Proposed: ${describeChange(made.change)}. Check code: ${code}`,
+      notified ? "The owner was also emailed." : "No email went out: give the person the link.",
+      "Give the person this link. They check the change and the code, and approve with their passkey:"
+    ]);
+    say(flags, { status: "pending", id: made.id, code, change: made.change, link, notified: Boolean(notified), opensIn: shown.opensIn, opened: shown.opened },
+      `${shown.text}\n\nThen run \`pool wait ${made.id}\`. Nothing changes until the person approves.`);
+    return 2;
+  },
+
+  status: async (cfg, flags, args) => {
+    return reportChange(flags, await poolChangeState(cfg, changeId(cfg, args)));
+  },
+
+  wait: async (cfg, flags, args) => {
+    const id = changeId(cfg, args);
+    const seconds = Number(flags.timeout ?? 300);
+    const until = now() + (Number.isFinite(seconds) ? seconds : 300) * 1000;
+    const interval = Math.max(0.05, Number(process.env.SHIPKEY_POLL_SECONDS) || 3) * 1000;
+    let state = await poolChangeState(cfg, id);
+    while (state.status === "pending" && now() + interval <= until) {
+      await sleep(interval);
+      state = await poolChangeState(cfg, id);
+    }
+    return reportChange(flags, state);
+  }
+};
+
+function changeId(cfg, args) {
+  const id = args[0] ?? read("pool-change.json")?.id;
+  if (!id || !/^pc-[a-z0-9]+$/.test(id)) throw new Failure("usage", "pool status|wait <change id> (pc-…); without one, the last change proposed here", 2);
+  return id;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Commands
 
 const commands = {
@@ -438,7 +642,7 @@ const commands = {
     const given = baseUrl(flags.issuer, "--issuer");
     const origin = new URL(given).origin;
     const saved = read("config.json") ?? {};
-    const next = { issuer: given, name: null, rpId: null, apps: [], deployApprovals: null, gatewayAudience: null };
+    const next = { issuer: given, name: null, rpId: null, apps: [], deployApprovals: null, gatewayAudience: null, provisioner: null };
     // The issuer says what it is at the root of its domain. One that does not (an older issuer) is asked directly.
     const about = await http("GET", `${origin}/.well-known/shipkey.json`);
     if (about.status === 200 && about.data?.version === 1 && typeof about.data.api === "string") {
@@ -450,7 +654,8 @@ const commands = {
         rpId: about.data.rpId ?? null,
         apps: Array.isArray(about.data.apps) ? about.data.apps.filter((app) => typeof app === "string") : [],
         deployApprovals: Boolean(about.data.deployApprovals),
-        gatewayAudience: about.data.gatewayAudience ?? null
+        gatewayAudience: about.data.gatewayAudience ?? null,
+        provisioner: provisionerOf(about.data.provisioner, origin)
       });
     } else {
       const health = await http("GET", `${given}/healthz`);
@@ -470,6 +675,7 @@ const commands = {
       const health = await http("GET", `${gateway}/healthz`).catch(() => null);
       gatewayFound = health?.status === 200 && health.data?.service === "shipkey-gateway" ? "checked" : "unchecked";
     }
+    if (flags.provisioner) next.provisioner = baseUrl(flags.provisioner, "--provisioner");
     const env = flags.env ?? (saved.issuer === next.issuer ? saved.env : undefined) ?? envName();
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(env)) throw new Failure("invalid_env", "--env: lowercase letters, digits and dashes");
     const appUrl = flags["app-url"] ? baseUrl(flags["app-url"], "--app-url") : saved.appUrl ?? null;
@@ -483,6 +689,7 @@ const commands = {
       `Issuer:   ${next.issuer}${next.name ? ` (${next.name})` : ""}`,
       `Gateway:  ${gateway ?? "not set (ask the person for its address: setup --issuer … --gateway https://…)"}${gatewayFound === "unchecked" ? " (it did not answer as a shipkey gateway; check the address)" : ""}`,
       `Environment name: ${env}${profile ? `, profile ${profile}` : ""}`,
+      ...(next.provisioner ? [`Provisioner: ${next.provisioner} (key pools: \`pool list\`)`] : []),
       `Phone app: ${next.apps.length ? "this deployment's approval links open in the shipkey app" : "this deployment names no app; approvals happen on its page (the app opens that page)"}`,
       "",
       "Next: `ensure` asks for a grant and prints the approval link for the person."
@@ -767,6 +974,15 @@ const commands = {
     return 0;
   },
 
+  async pool(flags, args) {
+    const [sub, ...rest] = args;
+    const cfg = config();
+    if (sub === "list" || sub === undefined) return poolCommands.list(cfg, flags);
+    if (["add", "set", "remove"].includes(sub)) return poolCommands.propose(cfg, flags, sub);
+    if (sub === "status" || sub === "wait") return poolCommands[sub](cfg, flags, rest);
+    throw new Failure("usage", "pool list | add | set | remove | status [<id>] | wait [<id>] (see --help)", 2);
+  },
+
   async forget(flags) {
     remove("grant.json");
     remove("pending.json");
@@ -807,7 +1023,7 @@ function report(cfg, result, flags, reused = true) {
 
 // ---------------------------------------------------------------------------------------------------------------
 
-const BOOLEAN = new Set(["json", "open", "no-qr", "invert", "export", "new", "help", "version"]);
+const BOOLEAN = new Set(["json", "open", "no-qr", "invert", "export", "new", "help", "version", "pause", "resume"]);
 
 export function parseArgs(argv) {
   const flags = {};
@@ -835,7 +1051,7 @@ export function parseArgs(argv) {
 
 const USAGE = `shipkey-agent ${VERSION}: grants, approval links and the gateway of a shipkey deployment, for a coding agent.
 
-  setup --issuer <url> [--gateway <url>] [--env <name>] [--profile <name>] [--app-url <url>]
+  setup --issuer <url> [--gateway <url>] [--provisioner <url>] [--env <name>] [--profile <name>] [--app-url <url>]
   ensure [--wait <seconds>]      a live grant: reuse, renew, collect or ask (prints the approval link)
   request [--note <text>]        ask for a grant
   wait [--timeout <seconds>]     until the person decided
@@ -848,6 +1064,15 @@ const USAGE = `shipkey-agent ${VERSION}: grants, approval links and the gateway 
   app                            how the person gets the shipkey app
   pair                           the link and QR code that pair the app with the issuer
   forget                         drop the local grant
+
+  pool list                      the deployment's key pools (needs a live grant with the gateway)
+  pool add --pool <name> --provider <route> --origin test|prod --id <member> --secret <gateway secret name>
+           --kind plan|credit|paid [--account <a>] [--weight <n>] [--expires YYYY-MM-DD] [--credit <text>]
+           [--window <text>] [--limit <text>] [--terms <url and date checked>] [--note <text>] [--reason <text>]
+  pool set --pool <name> --id <member> [--kind …] [--weight …] [--expires …] [--pause|--resume] [--clear <field>] …
+  pool remove --pool <name> --id <member>
+  pool status [<id>] | pool wait [<id>] [--timeout <seconds>]
+                                 a change waits for the person's passkey: give them the link it prints
 
   --json  --open  --no-qr  --qr-svg <file>  --invert
 Exit codes: 0 done, 2 waiting for the person, 3 no live grant, 1 anything else.

@@ -47,11 +47,15 @@ node shipkey-agent.mjs ensure                                         # check co
 node shipkey-agent.mjs wait
 node shipkey-agent.mjs exec -- npm test                               # OPENAI_BASE_URL, OPENAI_API_KEY, … for this command
 node shipkey-agent.mjs link "Waiting for a passkey approval: https://issuer.example.com/deploy#ca-…"
+node shipkey-agent.mjs pool list                                      # key pools, from the deployment's provisioner
+node shipkey-agent.mjs pool add --pool openai-test --provider openai --origin test --id gift-1 --secret OPENAI_GIFT_1 --kind credit
+node shipkey-agent.mjs pool wait                                      # until the owner approved the change with a passkey
 ```
 
 | Setting | |
 | --- | --- |
 | `SHIPKEY_ISSUER`, `SHIPKEY_GATEWAY` | The deployment, instead of `setup` (for containers that start from nothing) |
+| `SHIPKEY_PROVISIONER` | The provisioner that keeps key pools, when the issuer does not name it (`setup --provisioner`) |
 | `SHIPKEY_ENV`, `SHIPKEY_PROFILE` | The environment's name on the approval page; a profile of the manifest |
 | `SHIPKEY_ENV_KEY` | The environment key the owner got at approval: a new container renews with it without asking |
 | `SHIPKEY_ENROLL_CODE` | An enrolment code the owner made for a new environment |
