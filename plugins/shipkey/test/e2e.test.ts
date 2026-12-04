@@ -10,6 +10,9 @@ import { parseCiRules } from "../../../vendor/shipkey/packages/issuer/src/ci";
 import { ruleHash } from "../../../vendor/shipkey/packages/issuer/src/deploys";
 import issuer, { type Env as IssuerEnv, valueBinding } from "../../../vendor/shipkey/packages/issuer/src/index";
 import { ed25519Pkcs8, type Passkey, passkey, sqliteD1 } from "../../../vendor/shipkey/packages/issuer/test/helpers";
+import provisioner, { type Env as ProvisionerEnv } from "../../../vendor/shipkey/packages/provisioner/src/index";
+import { sqliteD1 as provisionerD1 } from "../../../vendor/shipkey/packages/provisioner/test/helpers";
+import { verifyPoolDocument } from "../../../vendor/shipkey/packages/gateway/src/pools";
 import { parseLink } from "../skills/shipkey/shipkey-agent.mjs";
 
 const SCRIPT = join(import.meta.dir, "../skills/shipkey/shipkey-agent.mjs");
@@ -59,11 +62,28 @@ function issuerEnv(origin: string, over: Partial<IssuerEnv> = {}): IssuerEnv {
 }
 
 let signing: { pem: string; x: string };
+let poolSigning: { pem: string; x: string };
+const poolStore = new Map<string, string>();
+const provisionerDb = provisionerD1();
+
+// The deployment's provisioner, on the issuer's host under /provision as in production. It knows an agent by the
+// gateway token the issuer gave it, and the owner by the same passkey.
+function provisionerEnv(origin: string): ProvisionerEnv {
+  return {
+    DB: provisionerDb, RP_ID: "127.0.0.1", ORIGIN: origin,
+    APPROVERS: [{ id: owner.id, name: "owner", publicKey: owner.publicKey }],
+    PROVISION_SIGNING_KEY: poolSigning.pem, REQUESTER_PUBLIC_KEYS: JSON.stringify([signing.x]), GATEWAY_AUDIENCE: "gw-test",
+    PROVIDERS: "openai,internal", PROTECTED_WORKERS: "shipkey-gateway", CLOUDFLARE_ACCOUNT_ID: "acct",
+    GATEWAY_KEYS: JSON.stringify(["openai"]), POOL_SECRETS: "OPENAI_GIFT_1,OPENAI_PROD_1",
+    POOL_STORE: { put: async (key: string, value: string) => { poolStore.set(key, value); } }
+  } as unknown as ProvisionerEnv;
+}
 
 beforeAll(async () => {
   scratch = mkdtempSync(join(tmpdir(), "shipkey-plugin-"));
   db = sqliteD1();
   signing = await ed25519Pkcs8();
+  poolSigning = await ed25519Pkcs8();
 
   const serve = (fetch: (request: Request, url: string) => Response | Promise<Response>) => {
     const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (request) => fetch(request, `http://127.0.0.1:${server.port}`) });
@@ -72,8 +92,10 @@ beforeAll(async () => {
   };
 
   issuerUrl = serve((request, origin) => {
-    seen.push({ path: new URL(request.url).pathname, headers: Object.fromEntries(request.headers) });
-    return issuer.fetch(request, issuerEnv(origin));
+    const path = new URL(request.url).pathname;
+    if (path === "/provision" || path.startsWith("/provision/")) return provisioner.fetch(request, provisionerEnv(origin));
+    seen.push({ path, headers: Object.fromEntries(request.headers) });
+    return issuer.fetch(request, issuerEnv(origin, { PROVISIONER_URL: `${origin}/provision` }));
   });
   owner = await passkey("ES256", "127.0.0.1", issuerUrl);
   plainUrl = serve((request, origin) => issuer.fetch(request, issuerEnv(origin, { BASE_PATH: "/keys", ISSUER_URL: `${origin}/keys`, APPLE_APP_IDS: undefined, DB: plainDb })));
@@ -582,6 +604,88 @@ describe("pairing the app", () => {
     const old = await run("old", ["pair", "--json"], { SHIPKEY_ISSUER: strayUrl });
     expect(old).toMatchObject({ code: 1, json: { error: "no_pairing" } });
     expect((await run("fresh", ["pair", "--json"])).json.error).toBe("not_set_up");
+  });
+});
+
+describe("key pools", () => {
+  const home = "pools";
+  // The owner on the provisioner's approval page: finds the change by its check code and signs it.
+  async function decidePool(action: "approve" | "reject", code: string) {
+    const options = await post(`${issuerUrl}/provision`, "/actions/options", { action, code });
+    expect(options.status).toBe(200);
+    const done = await post(`${issuerUrl}/provision`, "/actions/act", { action, code, credential: await owner.sign(options.data.publicKey.challenge) });
+    expect(done.status).toBe(200);
+    return done.data;
+  }
+
+  test("setup takes the provisioner; pools need a live grant", async () => {
+    // A real issuer names its provisioner in shipkey.json (https only, on its own origin); this one runs on http.
+    expect((await run(home, ["setup", "--issuer", issuerUrl, "--json"])).json.provisioner).toBeNull();
+    const set = await run(home, ["setup", "--issuer", issuerUrl, "--gateway", gatewayUrl, "--env", "pool-box", "--provisioner", `${issuerUrl}/provision`, "--json"]);
+    expect(set.json.provisioner).toBe(`${issuerUrl}/provision`);
+    expect((await run(home, ["pool", "list", "--json"])).json.error).toBe("no_grant");
+    const asked = await run(home, ["ensure", "--json"]);
+    await decide("approve", asked.json.id, asked.json.code);
+    expect((await run(home, ["wait", "--json"])).code).toBe(0);
+  });
+
+  test("an agent proposes a member, the owner approves it, and the signed pools reach the gateway's store", async () => {
+    expect((await run(home, ["pool", "list"])).out).toContain("No pools yet");
+    const proposed = await run(home, ["pool", "add", "--pool", "openai-test", "--provider", "openai", "--origin", "test", "--id", "gift-1",
+      "--secret", "OPENAI_GIFT_1", "--kind", "credit", "--expires", "2099-01-31", "--credit", "100 USD", "--terms", "https://openai.com/policies checked 2026-12-04", "--json"]);
+    expect(proposed.code).toBe(2);
+    expect(proposed.json).toMatchObject({ status: "pending", change: { op: "add", pool: "openai-test", member: { id: "gift-1", kind: "credit", creditExpires: "2099-01-31" } } });
+    expect(proposed.json.link).toBe(`${issuerUrl}/provision/#${proposed.json.code}`);
+    expect(poolStore.size).toBe(0);
+    expect((await run(home, ["pool", "status", "--json"])).json).toMatchObject({ id: proposed.json.id, status: "pending" });
+
+    const waiting = run(home, ["pool", "wait", proposed.json.id, "--timeout", "10", "--json"]);
+    await Bun.sleep(300);
+    await decidePool("approve", proposed.json.code);
+    const waited = await waiting;
+    expect(waited).toMatchObject({ code: 0, json: { status: "approved", version: 1 } });
+    const doc = await verifyPoolDocument(poolStore.get("pools")!, [poolSigning.x]);
+    expect(doc!.pools["openai-test"]).toEqual({ provider: "openai", origin: "test", members: [{ id: "gift-1", secret: "OPENAI_GIFT_1", kind: "credit", creditExpires: "2099-01-31" }] });
+
+    const listed = await run(home, ["pool", "list"]);
+    expect(listed.out).toContain("openai-test: openai, test");
+    expect(listed.out).toContain("gift-1");
+    expect(listed.out).toContain("credit 100 USD");
+    expect(listed.out).toContain("terms: https://openai.com/policies");
+    // The agent never holds a provider key: only the name of the gateway's secret.
+    expect(listed.out).not.toContain(REAL_OPENAI_KEY);
+  });
+
+  test("set pauses and clears fields, remove takes a member out; each waits for the passkey", async () => {
+    const paused = await run(home, ["pool", "set", "--pool", "openai-test", "--id", "gift-1", "--pause", "--clear", "expires", "--kind", "paid", "--json"]);
+    expect(paused.json.change).toEqual({ op: "set", pool: "openai-test", member: "gift-1", fields: { kind: "paid", paused: true, creditExpires: null } });
+    await decidePool("approve", paused.json.code);
+    expect((await run(home, ["pool", "list", "--json"])).json.pools["openai-test"].members[0]).toMatchObject({ kind: "paid", paused: true });
+    const text = await run(home, ["pool", "remove", "--pool", "openai-test", "--id", "gift-1"]);
+    expect(text.code).toBe(2);
+    expect(text.out).toContain("remove gift-1 from openai-test");
+    expect(text.out).toContain("/provision/#");
+    const removed = (await run(home, ["pool", "status", "--json"])).json;
+    const code = text.out.match(/Check code: (\S+)/)![1];
+    await decidePool("reject", code);
+    expect((await run(home, ["pool", "status", removed.id])).code).toBe(1);
+    expect((await run(home, ["pool", "list", "--json"])).json.pools["openai-test"].members).toHaveLength(1);
+  });
+
+  test("the provisioner's refusals come back as they are, and bad flags never leave this machine", async () => {
+    const prod = await run(home, ["pool", "add", "--pool", "openai-test", "--provider", "openai", "--origin", "test", "--id", "y", "--secret", "PROVISION_SIGNING_KEY", "--kind", "paid", "--json"]);
+    expect(prod).toMatchObject({ code: 1, json: { error: "secret_not_offered" } });
+    // Test and production keys never share a pool, nor one secret two origins.
+    const second = await run(home, ["pool", "add", "--pool", "openai-other", "--provider", "openai", "--origin", "test", "--id", "y", "--secret", "OPENAI_GIFT_1", "--kind", "paid", "--json"]);
+    expect(second.json.error).toBe("pool_invalid");
+    const crossed = await run(home, ["pool", "add", "--pool", "openai-prod", "--provider", "openai", "--origin", "prod", "--id", "y", "--secret", "OPENAI_GIFT_1", "--kind", "paid", "--json"]);
+    expect(crossed.json.error).toBe("pool_invalid");
+    expect((await run(home, ["pool", "add", "--pool", "x", "--provider", "openai", "--origin", "staging", "--id", "y", "--secret", "S", "--kind", "paid"])).code).toBe(2);
+    expect((await run(home, ["pool", "add", "--pool", "x", "--provider", "openai", "--origin", "test", "--id", "y", "--secret", "S"])).code).toBe(2);
+    expect((await run(home, ["pool", "set", "--pool", "x", "--id", "y", "--secret", "OTHER"])).code).toBe(2);
+    expect((await run(home, ["pool", "set", "--pool", "x", "--id", "y"])).code).toBe(2);
+    expect((await run(home, ["pool", "nonsense"])).code).toBe(2);
+    expect((await run("main", ["pool", "list", "--json"], { SHIPKEY_ISSUER: `${plainUrl}/keys` })).json.error).toBe("no_provisioner");
   });
 });
 
