@@ -63,6 +63,7 @@ function issuerEnv(origin: string, over: Partial<IssuerEnv> = {}): IssuerEnv {
 
 let signing: { pem: string; x: string };
 let poolSigning: { pem: string; x: string };
+const seenPool: Record<string, string>[] = [];
 const poolStore = new Map<string, string>();
 const provisionerDb = provisionerD1();
 
@@ -93,7 +94,10 @@ beforeAll(async () => {
 
   issuerUrl = serve((request, origin) => {
     const path = new URL(request.url).pathname;
-    if (path === "/provision" || path.startsWith("/provision/")) return provisioner.fetch(request, provisionerEnv(origin));
+    if (path === "/provision" || path.startsWith("/provision/")) {
+      seenPool.push(Object.fromEntries(request.headers));
+      return provisioner.fetch(request, provisionerEnv(origin));
+    }
     seen.push({ path, headers: Object.fromEntries(request.headers) });
     return issuer.fetch(request, issuerEnv(origin, { PROVISIONER_URL: `${origin}/provision` }));
   });
@@ -631,6 +635,8 @@ describe("key pools", () => {
 
   test("an agent proposes a member, the owner approves it, and the signed pools reach the gateway's store", async () => {
     expect((await run(home, ["pool", "list"])).out).toContain("No pools yet");
+    // A proxy that replaces Authorization on the issuer's host (as in our cloud environments) does not stop it.
+    expect(seenPool.at(-1)?.["x-shipkey-token"]).toMatch(/^sk1\./);
     const proposed = await run(home, ["pool", "add", "--pool", "openai-test", "--provider", "openai", "--origin", "test", "--id", "gift-1",
       "--secret", "OPENAI_GIFT_1", "--kind", "credit", "--expires", "2099-01-31", "--credit", "100 USD", "--terms", "https://openai.com/policies checked 2026-12-04", "--json"]);
     expect(proposed.code).toBe(2);

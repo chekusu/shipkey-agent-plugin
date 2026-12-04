@@ -31,7 +31,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { qrSvg, qrText } from "./qr.mjs";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.2.1";
 const APP_SOURCE = "https://github.com/chekusu/shipkey-ios";
 const DOCS = "https://github.com/chekusu/shipkey#keys-for-cloud-agents-gateway-and-issuer";
 
@@ -547,7 +547,8 @@ function poolLines(pools) {
   return lines;
 }
 
-const poolAuth = (grant) => ({ authorization: `Bearer ${grant.gatewayToken}` });
+// Both headers: a proxy in front of the issuer's host may put its own credential in Authorization.
+const poolAuth = (grant) => ({ authorization: `Bearer ${grant.gatewayToken}`, "x-shipkey-token": grant.gatewayToken });
 
 function gatewayGrant(cfg) {
   const grant = liveGrant(cfg);
