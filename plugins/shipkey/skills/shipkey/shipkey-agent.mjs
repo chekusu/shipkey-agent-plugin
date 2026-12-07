@@ -5,25 +5,31 @@
 // points SDKs at the gateway with the short-lived gateway token.
 //
 //   setup --issuer <url> [--gateway <url>] [--provisioner <url>] [--env <name>] [--profile <name>] [--app-url <url>]
-//   request [--note <text>] [--enroll-code <code>] [--open]      ask for a grant; prints the check code and the link
+//   request [--why <text>] [--note <text>] [--enroll-code <code>] [--capabilities <a,b>] [--open]
+//                                                                ask for a grant; prints the check code and the link
 //   wait [--timeout <seconds>]                                   until the owner decided
-//   ensure [--wait <seconds>]                                    a live grant: reuse, renew, collect or ask
+//   ensure [--wait <seconds>] [--why <text>]                     a live grant: reuse, renew, collect or ask
+//   why <text>                                                   say why this environment asks (also for what waits)
+//   need <capability> --why <text> [--wait <seconds>]            a capability, approved for this environment
 //   status                                                       the deployment, the grant, what waits
 //   gateway [check]                                              the gateway's base URLs for this grant
 //   env [--export] [--format shell|dotenv|json] [--write <file>] [--service <name>]
-//   exec [--service <name>] -- <command>                         run a command with the gateway variables set
+//   exec [--service <name>] [--cap <capability>] -- <command>    run a command with the gateway variables set
 //   link <link, check code, approval id or text> [--open]        any approval link, checked and normalised
 //   deploy <link or id> [--wait <seconds>]                       a deploy approval's state
 //   app [--open]                                                 how the owner gets the shipkey app
 //   pair [--open]                                                the link that pairs the app with the issuer
 //   forget                                                       drop the local grant and request
 //   pool list | add | set | remove | status | wait               the deployment's key pools, changed with the owner's passkey
+//   cloud-setup [--platform claude|codex|cursor|copilot|generic] [--ref <commit>]
+//                                                                what to put in a cloud environment's setup
 //
 // Everywhere: --json for a machine-readable answer, --no-qr, --qr-svg <file>, --invert (QR for a light background).
 //
 // Nothing here knows a deployment: the issuer is whatever `setup` (or SHIPKEY_ISSUER) names. Tokens are kept in
 // $SHIPKEY_AGENT_HOME (default ~/.shipkey/agent), readable by the user only, and are printed by `env --export` alone.
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -31,9 +37,11 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { qrSvg, qrText } from "./qr.mjs";
 
-export const VERSION = "0.2.1";
+export const VERSION = "0.3.0";
 const APP_SOURCE = "https://github.com/chekusu/shipkey-ios";
 const DOCS = "https://github.com/chekusu/shipkey/blob/main/docs/gateway.md";
+const PLUGIN_REPO = "chekusu/shipkey-agent-plugin";
+const SCRIPT_DIR = "plugins/shipkey/skills/shipkey";
 
 // How each gateway route is used by its SDKs: the base URL variable, the path under the route, the key variable.
 // The routes a deployment serves and the ones a grant may call are its own; these are only the names.
@@ -161,6 +169,7 @@ function read(name) {
 function write(name, value) {
   fs.mkdirSync(home(), { recursive: true, mode: 0o700 });
   const target = file(name);
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   const temp = `${target}.${process.pid}`;
   fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(temp, target);
@@ -178,12 +187,14 @@ function envName() {
 /** The deployment this agent uses: SHIPKEY_* variables over what `setup` saved. */
 function config({ required = true } = {}) {
   const saved = read("config.json") ?? {};
-  const issuer = process.env.SHIPKEY_ISSUER ? baseUrl(process.env.SHIPKEY_ISSUER, "SHIPKEY_ISSUER") : saved.issuer;
+  const named = process.env.SHIPKEY_ISSUER ? baseUrl(process.env.SHIPKEY_ISSUER, "SHIPKEY_ISSUER") : null;
+  // What `setup` learned belongs to the issuer it asked; another issuer named by the environment starts clean. The
+  // address the person gave `setup` is the same issuer as the API it found there.
+  const same = !named || named === saved.issuer || (Boolean(saved.given) && named === saved.given);
+  const issuer = named ? (same && saved.issuer ? saved.issuer : named) : saved.issuer;
   if (!issuer && required) {
     throw new Failure("not_set_up", "No shipkey deployment is set up. Ask the person for their issuer's address and run: setup --issuer https://<their issuer>");
   }
-  // What `setup` learned belongs to the issuer it asked; another issuer named by the environment starts clean.
-  const same = issuer === saved.issuer;
   return {
     issuer,
     name: same ? saved.name ?? null : null,
@@ -209,6 +220,47 @@ const waitingFor = (cfg) => {
   const pending = read("pending.json");
   return fits(cfg, pending) ? pending : null;
 };
+
+// A capability (something only some environments need for some tasks: sending mail, writing DNS) is a grant of its
+// own next to the environment's, kept under caps/held/<name>.json; its request waits in caps/waiting/<name>.json.
+const CAPABILITY = /^[a-z0-9][a-z0-9.-]{0,40}$/;
+const capFiles = (name) => ({ grant: `caps/held/${name}.json`, pending: `caps/waiting/${name}.json` });
+const sameIssuer = (cfg, item) => Boolean(item) && item.issuer === cfg.issuer;
+
+function capabilityName(value, usage) {
+  const name = String(value ?? "").trim();
+  if (!CAPABILITY.test(name)) throw new Failure("usage", usage, 2);
+  return name;
+}
+
+/** The capabilities this machine holds or waits for, from caps/. */
+function capabilityFiles(cfg) {
+  const list = (kind) => {
+    let names = [];
+    try { names = fs.readdirSync(file(`caps/${kind}`)); } catch { /* none yet */ }
+    return names.sort().filter((name) => name.endsWith(".json") && CAPABILITY.test(name.slice(0, -5)))
+      .map((name) => ({ name: name.slice(0, -5), ...read(`caps/${kind}/${name}`) }))
+      .filter((item) => sameIssuer(cfg, item));
+  };
+  return { held: list("held").filter(live), waiting: list("waiting") };
+}
+
+/** Why this environment asks, in the agent's words: --why, else what `why` saved in the last 12 hours, else SHIPKEY_WHY. */
+function whyFor(flags) {
+  const saved = read("why.json");
+  const recent = saved && Date.now() - Date.parse(saved.at) < 12 * 3_600_000 ? saved.why : null;
+  const text = String(flags.why ?? recent ?? process.env.SHIPKEY_WHY ?? "").replace(/\s+/g, " ").trim();
+  return text ? text.slice(0, 500) : null;
+}
+
+/** The environment key the owner got at approval: SHIPKEY_ENV_KEY, or the file SHIPKEY_ENV_KEY_FILE names. */
+function environmentKey() {
+  if (process.env.SHIPKEY_ENV_KEY) return process.env.SHIPKEY_ENV_KEY.trim();
+  if (process.env.SHIPKEY_ENV_KEY_FILE) {
+    try { return fs.readFileSync(process.env.SHIPKEY_ENV_KEY_FILE, "utf8").trim() || null; } catch { return null; }
+  }
+  return null;
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // The issuer
@@ -258,9 +310,9 @@ function approvalLink(cfg, pending) {
   return linkFor(cfg.issuer, "grant", pending.code);
 }
 
-async function ask(cfg, { note, enrollCode, renewWith } = {}) {
+async function ask(cfg, { note, why, capabilities, capability, enrollCode, renewWith, store = "pending.json" } = {}) {
   const headers = {};
-  const envKey = process.env.SHIPKEY_ENV_KEY;
+  const envKey = environmentKey();
   if (envKey) headers["x-cloud-env-key"] = envKey;
   else if (renewWith) headers["x-cloud-grant-token"] = renewWith.token;
   if (enrollCode) headers["x-cloud-enroll-code"] = enrollCode;
@@ -269,25 +321,35 @@ async function ask(cfg, { note, enrollCode, renewWith } = {}) {
   const env = !envKey && renewWith?.env ? renewWith.env : cfg.env;
   const answer = await http("POST", `${cfg.issuer}/grants`, {
     headers,
-    body: { env, note: String(note ?? "").slice(0, 200), ...(cfg.profile ? { profile: cfg.profile } : {}) }
+    body: {
+      env,
+      note: String(note ?? "").slice(0, 200),
+      ...(why ? { why } : {}),
+      ...(capability ? { capability } : cfg.profile ? { profile: cfg.profile } : {}),
+      ...(!capability && capabilities?.length ? { capabilities } : {})
+    }
   });
-  if (answer.status !== 201 || !answer.data?.id || !answer.data?.claim) throw refuse(answer, "The issuer");
+  if (answer.status !== 201 || !answer.data?.id || !answer.data?.claim) {
+    if (answer.data?.error === "unknown_capability") {
+      throw new Failure("unknown_capability", `The issuer has no capability "${capability}". Its owner names the capabilities in the issuer's manifest; ask the person which one fits.`);
+    }
+    throw refuse(answer, "The issuer");
+  }
   const { id, claim, code, status, profile, approveUrl, createdAt } = answer.data;
-  const pending = { issuer: cfg.issuer, id, claim, code, env: answer.data.env, status, profile: profile ?? null, approveUrl: approveUrl ?? null, createdAt };
-  write("pending.json", pending);
+  const pending = { issuer: cfg.issuer, id, claim, code, env: answer.data.env, status, profile: profile ?? null, capability: capability ?? null, why: why ?? null, approveUrl: approveUrl ?? null, createdAt };
+  write(store, pending);
   return pending;
 }
 
 // Asks the issuer about the waiting request once. "issued" stores the grant; an ended request is forgotten.
-async function collect(cfg) {
-  const pending = waitingFor(cfg);
+async function collect(cfg, { pending = waitingFor(cfg), store = "pending.json", into = "grant.json" } = {}) {
   if (!pending) return { state: "none" };
   const answer = await http("GET", `${cfg.issuer}/grants/${encodeURIComponent(pending.id)}`, {
     headers: { "x-grant-claim": pending.claim, "x-grant-partial": "1" }
   });
   if (answer.status === 200 && answer.data?.token) {
-    write("grant.json", { issuer: cfg.issuer, ...answer.data, collectedAt: new Date().toISOString() });
-    remove("pending.json");
+    write(into, { issuer: cfg.issuer, ...answer.data, collectedAt: new Date().toISOString() });
+    remove(store);
     return { state: "issued", grant: answer.data };
   }
   if (answer.status === 200 && (answer.data?.status === "pending" || answer.data?.status === "approved")) {
@@ -295,7 +357,7 @@ async function collect(cfg) {
   }
   if (answer.status === 200 || [403, 404, 409].includes(answer.status)) {
     // Rejected, lapsed, revoked, superseded by a manifest change, or collected elsewhere: this request is over.
-    remove("pending.json");
+    remove(store);
     return { state: "ended", status: answer.data?.status ?? answer.data?.error ?? "ended", message: answer.data?.message ?? null };
   }
   throw refuse(answer, "The issuer");
@@ -303,11 +365,11 @@ async function collect(cfg) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function waitFor(cfg, seconds) {
+async function waitFor(cfg, seconds, where = {}) {
   const interval = Math.max(0.05, Number(process.env.SHIPKEY_POLL_SECONDS) || 3) * 1000;
   const until = now() + seconds * 1000;
   for (;;) {
-    const result = await collect(cfg);
+    const result = await collect(cfg, where);
     if (result.state !== "pending" || now() + interval > until) return result;
     await sleep(interval);
   }
@@ -381,7 +443,9 @@ function grantSummary(grant) {
     tailscale: grant.tailscaleAuthKey ? "issued" : grant.tailscale ?? null,
     jwtAudiences: Object.keys(grant.jwtTokens ?? {}),
     services: Object.keys(grant.read?.keys ?? {}),
-    sealKeys: Object.keys(grant.sealKeys ?? {})
+    sealKeys: Object.keys(grant.sealKeys ?? {}),
+    capabilities: grant.capabilities?.held ?? [],
+    capabilitiesChanged: grant.capabilities?.changed ?? []
   };
 }
 
@@ -421,6 +485,13 @@ async function variables(cfg, grant, services = []) {
     for (const [key, value] of Object.entries(answer.data)) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) values[key] = String(value);
   }
   return values;
+}
+
+/** Standing capabilities the session would like ticked on the approval page: --capabilities a,b or SHIPKEY_CAPABILITIES. */
+function wantedCapabilities(flags) {
+  const list = [flags.capabilities ?? process.env.SHIPKEY_CAPABILITIES ?? []].flat().join(",").split(/[\s,]+/).filter(Boolean);
+  for (const name of list) capabilityName(name, `--capabilities: names like mail.send, comma separated ("${name.slice(0, 41)}" is not one)`);
+  return [...new Set(list)].slice(0, 20);
 }
 
 const shellQuote = (value) => `'${String(value).replaceAll("'", `'\\''`)}'`;
@@ -637,6 +708,151 @@ function changeId(cfg, args) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Cloud environments: what a platform's setup runs so that every new container has the script, knows the
+// deployment, and renews without the person while their approval lasts. The script is pinned to one commit of this
+// plugin and checked by sha256, so a setup never runs code nobody looked at.
+
+const pluginRaw = () => (process.env.SHIPKEY_PLUGIN_RAW || `https://raw.githubusercontent.com/${PLUGIN_REPO}`).replace(/\/+$/, "");
+const pluginApi = () => (process.env.SHIPKEY_PLUGIN_API || `https://api.github.com/repos/${PLUGIN_REPO}`).replace(/\/+$/, "");
+
+async function pinnedScript(ref) {
+  let sha = ref;
+  if (sha !== undefined && !/^[0-9a-f]{40}$/.test(String(sha))) throw new Failure("usage", "--ref: a full commit id of the plugin (40 hex digits)", 2);
+  if (!sha && !process.env.SHIPKEY_PLUGIN_API) {
+    // git first: GitHub's API limits unauthenticated reads, and cloud machines share addresses.
+    const listed = spawnSync("git", ["ls-remote", `https://github.com/${PLUGIN_REPO}`, "refs/heads/main"], { encoding: "utf8", timeout: 30_000 });
+    const found = /^([0-9a-f]{40})\s/.exec(listed.stdout ?? "");
+    if (!listed.error && listed.status === 0 && found) sha = found[1];
+  }
+  if (!sha) {
+    const answer = await http("GET", `${pluginApi()}/commits/main`, { headers: { accept: "application/vnd.github+json" } });
+    if (answer.status !== 200 || !/^[0-9a-f]{40}$/.test(answer.data?.sha ?? "")) {
+      throw new Failure("unreachable", `Could not read the plugin's current commit (${PLUGIN_REPO}, main). Pass one: cloud-setup --ref <commit>`);
+    }
+    sha = answer.data.sha;
+  }
+  const files = {};
+  for (const name of ["shipkey-agent.mjs", "qr.mjs"]) {
+    const url = `${pluginRaw()}/${sha}/${SCRIPT_DIR}/${name}`;
+    const answer = await http("GET", url, { headers: { accept: "text/plain" } });
+    if (answer.status !== 200 || !answer.text) throw new Failure("unreachable", `Could not read ${name} at ${sha.slice(0, 12)} (${answer.status})`);
+    files[name] = { url, sha256: createHash("sha256").update(answer.text).digest("hex") };
+  }
+  return { ref: sha, files };
+}
+
+/** Bash that installs the pinned script as `shipkey-agent`. It never fails the setup it runs in. */
+function installScript(pin, settings) {
+  const known = !settings.SHIPKEY_ISSUER.includes("<");
+  return [
+    `# shipkey-agent: ${PLUGIN_REPO} at ${pin.ref.slice(0, 12)}, each file checked by sha256. Needs Node 18 or later.`,
+    // Every step ends in `|| exit 1`: `set -e` does nothing in a subshell that is followed by `||`.
+    "(",
+    `  ref=${pin.ref}`,
+    '  dir="$HOME/.local/share/shipkey-agent/$ref"',
+    '  mkdir -p "$dir" || exit 1',
+    ...Object.entries(pin.files).map(([name, f]) => [
+      `  curl -fsSL --retry 3 -o "$dir/${name}.part" "${pluginRaw()}/$ref/${SCRIPT_DIR}/${name}" || exit 1`,
+      `  echo "${f.sha256}  $dir/${name}.part" | sha256sum -c --status || exit 1`,
+      `  mv "$dir/${name}.part" "$dir/${name}" || exit 1`
+    ]).flat(),
+    "  bin=/usr/local/bin",
+    '  [ -w "$bin" ] || { bin="$HOME/.local/bin"; mkdir -p "$bin" || exit 1; }',
+    `  printf '#!/bin/sh\\nexec node "%s/shipkey-agent.mjs" "$@"\\n' "$dir" > "$bin/shipkey-agent" || exit 1`,
+    '  chmod +x "$bin/shipkey-agent"',
+    "  # Not on PATH (a user who cannot write /usr/local/bin, a shell that leaves ~/.local/bin out): the login files add it.",
+    '  case ":$PATH:" in *":$bin:"*) ;; *) for rc in "$HOME/.profile" "$HOME/.bashrc"; do grep -qs "shipkey-agent PATH" "$rc" || echo "export PATH=\\"$bin:\\$PATH\\"  # shipkey-agent PATH" >> "$rc"; done ;; esac',
+    ") || echo \"shipkey-agent: not installed (download or checksum failed)\" >&2",
+    'export PATH="$PATH:$HOME/.local/bin"',
+    ...(known ? [
+      "# Learns what the issuer says about itself (its app, its provisioner). Without network here, the variables do.",
+      `shipkey-agent setup --issuer ${shellQuote(settings.SHIPKEY_ISSUER)}${settings.SHIPKEY_GATEWAY ? ` --gateway ${shellQuote(settings.SHIPKEY_GATEWAY)}` : ""} --env ${shellQuote(settings.SHIPKEY_ENV)} >/dev/null 2>&1 || true`
+    ] : [])
+  ].join("\n");
+}
+
+// What the agent in that environment reads at the start of every session.
+const AGENT_NOTE = `## Keys: shipkey
+
+This environment gets API keys through shipkey: the owner approves each request with a passkey on their phone. Never
+ask the person for a key, and never look for one elsewhere.
+
+- \`shipkey-agent ensure --why "<what you are doing>"\`: exit 0 means a live grant. Exit 2 printed a check code and a
+  link: give both to the person exactly as printed, then run \`shipkey-agent wait\`.
+- Run what needs keys through it: \`shipkey-agent exec -- <command>\` (the SDKs' base URLs and keys are set for that
+  command only). \`shipkey-agent gateway\` lists what the grant can call.
+- The task needs something the grant leaves out: \`shipkey-agent need <capability> --why "<why now>"\`, give the person
+  the link, then \`shipkey-agent exec --cap <capability> -- <command>\`.
+- A log says "Waiting for a passkey approval": \`shipkey-agent link "<the line>"\`, give the person the link, and wait.
+  Never deploy another way.
+- Only the person approves. A rejected or lapsed request is an answer: ask again only when they say so.`;
+
+const envLines = (settings) => Object.entries(settings).map(([k, v]) => `${k}=${v}`).join("\n");
+const KEY_STEP = "The environment key: the owner gets it once, when they approve this environment's first request. Until it is added, each new container asks once; with it, new containers renew by themselves while the approval lasts. Revoking the environment on the issuer's page ends it.";
+
+const PLATFORMS = {
+  claude: ({ install, settings, hosts, issuerHost }) => ({
+    steps: [
+      { title: "Setup script", where: "claude.ai/code: the environment's settings (Edit cloud environment), Setup script. It runs before Claude Code starts; the environment's cache keeps what it installs.", lang: "bash",
+        body: `#!/bin/bash\n${install}\n# What Claude reads in every session (user instructions).\nmkdir -p ~/.claude\ngrep -q '^## Keys: shipkey' ~/.claude/CLAUDE.md 2>/dev/null || cat >> ~/.claude/CLAUDE.md <<'SHIPKEY'\n\n${AGENT_NOTE}\nSHIPKEY` },
+      { title: "Environment variables", where: "The same dialog, Environment variables (.env format). None of these is a secret.", lang: "dotenv", body: envLines(settings) },
+      { title: "Network secret (the environment key)", where: `The same dialog, Network secrets, Add secret: host ${issuerHost}, header x-cloud-env-key with no prefix, the environment key as the value. The agent proxy adds it to requests to the issuer, so the key never enters the container. ${KEY_STEP}`, lang: null, body: null },
+      { title: "Network access", where: `If the environment's network access is Limited, allow ${hosts.length ? hosts.join(" and ") : "the issuer's and the gateway's hosts"} (a network secret's host is allowed already).`, lang: null, body: null },
+      { title: "Optional: a grant at the start of each session", where: "A repository's .claude/settings.json (sessions outside a project thread run it). Its output, the approval link when one is needed, reaches Claude.", lang: "json",
+        body: JSON.stringify({ hooks: { SessionStart: [{ matcher: "startup|resume", hooks: [{ type: "command", command: "command -v shipkey-agent >/dev/null && shipkey-agent ensure --no-qr || true" }] }] } }, null, 2) }
+    ]
+  }),
+  codex: ({ install, settings, hosts }) => ({
+    steps: [
+      { title: "Setup script", where: "Codex cloud: the environment's settings, Setup script (it runs when a container is built; secrets are there only while it runs).", lang: "bash",
+        body: `${install}\n# The secret is gone after setup: keep it for shipkey-agent, readable by this user only.\nif [ -n "\${SHIPKEY_ENV_KEY:-}" ]; then (umask 077 && mkdir -p ~/.shipkey/agent && printf '%s' "$SHIPKEY_ENV_KEY" > ~/.shipkey/agent/env-key); fi` },
+      { title: "Environment variables", where: "The environment's Environment variables. SHIPKEY_ENV_KEY_FILE is in the home of the user the setup script runs as (root in Codex's default image).", lang: "dotenv", body: `${envLines(settings)}\nSHIPKEY_ENV_KEY_FILE=/root/.shipkey/agent/env-key` },
+      { title: "Secret (the environment key)", where: `The environment's Secrets: SHIPKEY_ENV_KEY. ${KEY_STEP} The setup script writes it to a file the agent's commands can read: it renews only what the owner already approved for this environment.`, lang: null, body: null },
+      { title: "Agent internet access", where: `Turn it on for the environment and allow ${hosts.length ? hosts.join(" and ") : "the issuer's and the gateway's hosts"}.`, lang: null, body: null },
+      { title: "Instructions", where: "The repository's AGENTS.md (Codex reads it in every task).", lang: "markdown", body: AGENT_NOTE }
+    ]
+  }),
+  cursor: ({ install, settings, hosts }) => ({
+    steps: [
+      { title: "Install script", where: "Save as .cursor/shipkey-setup.sh in the repository, and run it from .cursor/environment.json: \"install\": \"bash .cursor/shipkey-setup.sh\" (Cursor reads that file from the default branch, and keeps what install writes on disk).", lang: "bash", body: `#!/bin/bash\n${install}` },
+      { title: "Secrets", where: `Cursor settings, Cloud Agents, Secrets: SHIPKEY_ENV_KEY, and the variables below. ${KEY_STEP}`, lang: "dotenv", body: envLines(settings) },
+      { title: "Network", where: `If the agents' network is restricted, allow ${hosts.length ? hosts.join(" and ") : "the issuer's and the gateway's hosts"}.`, lang: null, body: null },
+      { title: "Instructions", where: "The repository's AGENTS.md, or .cursor/rules/shipkey.mdc.", lang: "markdown", body: AGENT_NOTE }
+    ]
+  }),
+  copilot: ({ install, settings, hosts }) => ({
+    steps: [
+      { title: "Setup steps", where: ".github/workflows/copilot-setup-steps.yml on the default branch: one job named copilot-setup-steps.", lang: "yaml",
+        body: ["name: Copilot setup steps", "on: workflow_dispatch", "jobs:", "  copilot-setup-steps:", "    runs-on: ubuntu-latest", "    permissions:", "      contents: read", "    steps:", "      - name: shipkey-agent", "        run: |", ...install.split("\n").map((line) => `          ${line}`)].join("\n") },
+      { title: "Variables and secret", where: `The repository's settings, Secrets and variables, Agents: these as variables, and SHIPKEY_ENV_KEY as a secret. ${KEY_STEP}`, lang: "dotenv", body: envLines(settings) },
+      { title: "Firewall", where: `The repository's Copilot coding agent settings: add ${hosts.length ? hosts.join(" and ") : "the issuer's and the gateway's hosts"} to the allowlist.`, lang: null, body: null },
+      { title: "Instructions", where: ".github/copilot-instructions.md", lang: "markdown", body: AGENT_NOTE }
+    ]
+  }),
+  generic: ({ install, settings }) => ({
+    steps: [
+      { title: "Install", where: "Wherever the container is set up: a Dockerfile RUN, a devcontainer's postCreateCommand, the platform's setup script.", lang: "bash", body: install },
+      { title: "Variables", where: `The platform's environment variables, and SHIPKEY_ENV_KEY (or SHIPKEY_ENV_KEY_FILE) from its secrets. ${KEY_STEP}`, lang: "dotenv", body: envLines(settings) },
+      { title: "Instructions", where: "The file the agent reads at start (AGENTS.md, CLAUDE.md, …).", lang: "markdown", body: AGENT_NOTE }
+    ]
+  })
+};
+
+function renderPlan(platform, pin, plan) {
+  const lines = [
+    `Adding shipkey to a ${platform} cloud environment (script pinned to ${PLUGIN_REPO}@${pin.ref.slice(0, 12)}).`,
+    "These are the person's settings: show them, or change them only with a tool that asks the person. The environment key is theirs to type in; never ask for it in the chat.",
+    ""
+  ];
+  plan.steps.forEach((step, i) => {
+    lines.push(`${i + 1}. ${step.title}: ${step.where}`);
+    if (step.body) lines.push("", "```" + (step.lang ?? ""), step.body, "```");
+    lines.push("");
+  });
+  return lines.join("\n").trimEnd();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Commands
 
 const commands = {
@@ -687,7 +903,7 @@ const commands = {
       remove("grant.json");
       remove("pending.json");
     }
-    write("config.json", { ...next, gateway, env, profile, appUrl });
+    write("config.json", { ...next, given, gateway, env, profile, appUrl });
     say(flags, { ok: true, ...next, gateway, gatewayCheck: gatewayFound, env, profile, appUrl }, [
       `Issuer:   ${next.issuer}${next.name ? ` (${next.name})` : ""}`,
       `Gateway:  ${gateway ?? "not set (ask the person for its address: setup --issuer … --gateway https://…)"}${gatewayFound === "unchecked" ? " (it did not answer as a shipkey gateway; check the address)" : ""}`,
@@ -713,6 +929,8 @@ const commands = {
       const grant = grantFor(cfg);
       pending = await ask(cfg, {
         note: flags.note,
+        why: whyFor(flags),
+        capabilities: wantedCapabilities(flags),
         enrollCode: flags["enroll-code"] ?? process.env.SHIPKEY_ENROLL_CODE,
         renewWith: live(grant) ? grant : undefined
       });
@@ -744,7 +962,7 @@ const commands = {
     if (result.state === "ended" && ["rejected", "revoked"].includes(result.status)) return report(cfg, result, flags);
     if (result.state === "none" || result.state === "ended") {
       try {
-        const pending = await ask(cfg, { note: flags.note, enrollCode: flags["enroll-code"] ?? process.env.SHIPKEY_ENROLL_CODE, renewWith: live(mine) ? mine : undefined });
+        const pending = await ask(cfg, { note: flags.note, why: whyFor(flags), capabilities: wantedCapabilities(flags), enrollCode: flags["enroll-code"] ?? process.env.SHIPKEY_ENROLL_CODE, renewWith: live(mine) ? mine : undefined });
         result = pending.status === "approved" ? await collect(cfg) : { state: "pending", pending };
       } catch (error) {
         // A grant renews once with its token. The one in hand still works until it expires.
@@ -790,13 +1008,22 @@ const commands = {
         if (summary.cloudflare) lines.push(`  cloudflare token: ${summary.cloudflare}`);
         if (summary.jwtAudiences.length) lines.push(`  jwt for: ${summary.jwtAudiences.join(" ")}`);
         if (summary.sealKeys.length) lines.push(`  seal keys: ${summary.sealKeys.join(" ")}`);
+        for (const name of summary.capabilities) lines.push(`  capability ${name}: in the grant (the owner allowed it for this environment)`);
+        for (const name of summary.capabilitiesChanged) lines.push(`  capability ${name}: changed since the owner allowed it; left out until approved again (need ${name} --why …)`);
       }
     } else lines.push("Grant:    none; run `ensure`");
     if (waiting) lines.push(`Waiting:  request ${waiting.id}, check code ${waiting.code}: ${approvalLink(cfg, waiting)}`);
+    const caps = capabilityFiles(cfg);
+    for (const held of caps.held) lines.push(`Capability ${held.name}: held for ${duration(left(held.expiresAt))} more (exec --cap ${held.name} -- <command>)`);
+    for (const asked of caps.waiting) lines.push(`Waiting:  capability ${asked.name}, check code ${asked.code}: ${approvalLink(cfg, asked)}`);
     say(flags, {
       setUp: true, issuer: cfg.issuer, name: cfg.name, gateway: cfg.gateway, env: cfg.env, profile: cfg.profile,
       grant: summary,
-      pending: waiting ? { id: waiting.id, code: waiting.code, link: approvalLink(cfg, waiting) } : null
+      pending: waiting ? { id: waiting.id, code: waiting.code, link: approvalLink(cfg, waiting) } : null,
+      capabilities: {
+        held: caps.held.map((held) => ({ name: held.name, id: held.id, expiresAt: held.expiresAt })),
+        waiting: caps.waiting.map((asked) => ({ name: asked.name, id: asked.id, code: asked.code, link: approvalLink(cfg, asked) }))
+      }
     }, lines.join("\n"));
     return 0;
   },
@@ -857,9 +1084,24 @@ const commands = {
 
   async exec(flags, args) {
     const cfg = config();
-    if (!args.length) throw new Failure("usage", "exec [--service <name>] -- <command> [arguments]", 2);
+    if (!args.length) throw new Failure("usage", "exec [--service <name>] [--cap <capability>] -- <command> [arguments]", 2);
     const grant = liveGrant(cfg);
-    const values = await variables(cfg, grant, [flags.service].flat().filter(Boolean));
+    // A capability's own grant: its credentials over the grant's of the same name (its gateway token, its Cloudflare
+    // token), and the values of a service it reads. One the environment's grant carries needs nothing more.
+    const held = [];
+    for (const name of [flags.cap ?? []].flat()) {
+      const cap = capabilityName(name, "exec --cap <capability name> -- <command>");
+      if (grant.capabilities?.held?.includes(cap)) continue;
+      const own = read(capFiles(cap).grant);
+      if (!sameIssuer(cfg, own) || !live(own)) {
+        throw new Failure("no_capability", `This environment does not hold the capability ${cap}. Ask for it: need ${cap} --why "<why you need it now>"`, 3);
+      }
+      held.push(own);
+    }
+    const services = [flags.service].flat().filter(Boolean);
+    const readBy = (service) => held.find((own) => Object.hasOwn(own.read?.keys ?? {}, service));
+    const values = await variables(cfg, grant, services.filter((service) => !readBy(service)));
+    for (const own of held) Object.assign(values, await variables(cfg, own, services.filter((service) => readBy(service) === own)));
     return new Promise((resolve) => {
       const child = spawn(args[0], args.slice(1), { stdio: "inherit", env: { ...process.env, ...values } });
       child.on("error", (error) => {
@@ -868,6 +1110,86 @@ const commands = {
       });
       child.on("exit", (code, signal) => resolve(signal ? 128 : code ?? 1));
     });
+  },
+
+  async why(flags, args) {
+    const cfg = config();
+    const text = args.join(" ").replace(/\s+/g, " ").trim().slice(0, 500);
+    if (!text) throw new Failure("usage", 'why "<why this environment needs keys now, in a sentence>"', 2);
+    write("why.json", { why: text, at: new Date().toISOString() });
+    // What already waits is explained now: the owner reads the reason before approving.
+    const waiting = [waitingFor(cfg), ...capabilityFiles(cfg).waiting].filter(Boolean);
+    const told = [];
+    for (const pending of waiting) {
+      const answer = await http("POST", `${cfg.issuer}/grants/${encodeURIComponent(pending.id)}/why`, {
+        headers: { "x-grant-claim": pending.claim },
+        body: { why: text }
+      });
+      told.push({ id: pending.id, capability: pending.capability ?? pending.name ?? null, ok: answer.status === 200, error: answer.status === 200 ? null : answer.data?.error ?? `http_${answer.status}` });
+    }
+    const lines = [`Saved: the next requests from here say "${text}" (for 12 hours).`];
+    for (const item of told) {
+      lines.push(item.ok
+        ? `Told the owner about the waiting request ${item.id}${item.capability ? ` (capability ${item.capability})` : ""}.`
+        : `Could not add it to ${item.id}: ${item.error}.`);
+    }
+    say(flags, { why: text, told }, lines.join("\n"));
+    return told.every((item) => item.ok) ? 0 : 1;
+  },
+
+  async need(flags, args) {
+    const cfg = config();
+    const usage = 'need <capability> --why "<why this task needs it now>" [--wait <seconds>]';
+    const name = capabilityName(args[0], usage);
+    const grant = grantFor(cfg);
+    const mine = live(grant) ? grant : null;
+    if (mine?.capabilities?.held?.includes(name)) {
+      say(flags, { capability: name, status: "held", in: "grant", expiresAt: mine.expiresAt },
+        `${name}: in this environment's grant (the owner allowed it for this environment). Use it: exec --cap ${name} -- <command>`);
+      return 0;
+    }
+    const where = capFiles(name);
+    const held = read(where.grant);
+    if (sameIssuer(cfg, held) && live(held)) {
+      say(flags, { capability: name, status: "held", in: "capability", expiresAt: held.expiresAt },
+        `${name}: held for ${duration(left(held.expiresAt))} more. Use it: exec --cap ${name} -- <command>`);
+      return 0;
+    }
+    const asked = read(where.pending);
+    let result = sameIssuer(cfg, asked) ? await collect(cfg, { pending: asked, store: where.pending, into: where.grant }) : { state: "none" };
+    const waited = result.state === "pending";
+    if (result.state === "ended" && ["rejected", "revoked"].includes(result.status)) return report(cfg, result, flags);
+    if (result.state === "none" || result.state === "ended") {
+      // Its own reason, always: what the environment said about its grant does not explain this capability.
+      const why = flags.why ? whyFor(flags) : null;
+      if (!why) throw new Failure("usage", `${usage}\nThe owner reads the reason first: say what you are doing and why it needs ${name}.`, 2);
+      if (!mine && !environmentKey()) {
+        throw new Failure("no_grant", "A capability is asked for by an environment the owner knows: get the grant first (`ensure`), then ask again.", 3);
+      }
+      const pending = await ask(cfg, { capability: name, why, note: flags.note ?? `capability ${name}`, renewWith: mine ?? undefined, store: where.pending });
+      result = pending.status === "approved" ? await collect(cfg, { pending, store: where.pending, into: where.grant }) : { state: "pending", pending };
+    }
+    const seconds = Number(flags.wait ?? 0);
+    if (result.state === "pending" && seconds > 0) result = await waitFor(cfg, seconds, { pending: result.pending, store: where.pending, into: where.grant });
+    if (result.state === "issued") {
+      const got = read(where.grant);
+      say(flags, { capability: name, status: "held", in: "capability", expiresAt: got?.expiresAt ?? null },
+        `${name}: approved, held for ${duration(left(got?.expiresAt))}. Use it: exec --cap ${name} -- <command>`);
+      return 0;
+    }
+    if (result.state === "pending") {
+      const pending = result.pending;
+      const link = approvalLink(cfg, pending);
+      const shown = present(cfg, link, flags, [
+        `${waited ? "Still waiting" : "Asked"} for the capability ${name} for "${pending.env}". Check code: ${pending.code}`,
+        ...(pending.why ? [`The owner reads first: "${pending.why}"`] : []),
+        "Give the person this link. They check the code and what the capability gives, and approve with their passkey:"
+      ]);
+      say(flags, { capability: name, status: "pending", id: pending.id, code: pending.code, link, opensIn: shown.opensIn, opened: shown.opened },
+        `${shown.text}\n\nThen run \`need ${name} --wait 300\`.`);
+      return 2;
+    }
+    return report(cfg, result, flags);
   },
 
   async link(flags, args) {
@@ -986,6 +1308,24 @@ const commands = {
     throw new Failure("usage", "pool list | add | set | remove | status [<id>] | wait [<id>] (see --help)", 2);
   },
 
+  async "cloud-setup"(flags) {
+    const platform = flags.platform ?? (process.env.CLAUDE_CODE_REMOTE === "true" ? "claude" : "generic");
+    if (!Object.hasOwn(PLATFORMS, platform)) throw new Failure("usage", `cloud-setup --platform ${Object.keys(PLATFORMS).join("|")} [--ref <commit>]`, 2);
+    const cfg = config({ required: false });
+    const pin = await pinnedScript(flags.ref);
+    const settings = {
+      SHIPKEY_ISSUER: cfg.issuer ?? "https://<your issuer>",
+      ...(cfg.gateway || !cfg.issuer ? { SHIPKEY_GATEWAY: cfg.gateway ?? "https://<your gateway>" } : {}),
+      SHIPKEY_ENV: flags.env ?? `${platform === "generic" ? "agent" : platform}-cloud`,
+      ...(cfg.profile ? { SHIPKEY_PROFILE: cfg.profile } : {})
+    };
+    if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(settings.SHIPKEY_ENV)) throw new Failure("invalid_env", "--env: lowercase letters, digits and dashes");
+    const hosts = [...new Set([settings.SHIPKEY_ISSUER, settings.SHIPKEY_GATEWAY].filter((url) => url && !url.includes("<")).map((url) => new URL(url).host))];
+    const plan = PLATFORMS[platform]({ install: installScript(pin, settings), settings, hosts, issuerHost: hosts[0] ?? "<your issuer's host>" });
+    say(flags, { platform, ref: pin.ref, files: pin.files, settings, hosts, ...plan }, renderPlan(platform, pin, plan));
+    return 0;
+  },
+
   async forget(flags) {
     remove("grant.json");
     remove("pending.json");
@@ -1055,18 +1395,24 @@ export function parseArgs(argv) {
 const USAGE = `shipkey-agent ${VERSION}: grants, approval links and the gateway of a shipkey deployment, for a coding agent.
 
   setup --issuer <url> [--gateway <url>] [--provisioner <url>] [--env <name>] [--profile <name>] [--app-url <url>]
-  ensure [--wait <seconds>]      a live grant: reuse, renew, collect or ask (prints the approval link)
-  request [--note <text>]        ask for a grant
+  ensure [--wait <seconds>] [--why <text>] [--capabilities <a,b>]
+                                 a live grant: reuse, renew, collect or ask (prints the approval link)
+  request [--why <text>] [--note <text>]   ask for a grant
   wait [--timeout <seconds>]     until the person decided
-  status                         the deployment, the grant, what waits
+  why <text>                     why this environment asks: sent with the next requests and added to what waits
+  need <capability> --why <text> [--wait <seconds>]
+                                 a capability the grant leaves out, approved for this environment
+  status                         the deployment, the grant, capabilities, what waits
   gateway [check]                the gateway's base URLs for this grant
-  exec [--service <name>] -- <command>
+  exec [--service <name>] [--cap <capability>] -- <command>
   env [--export] [--format shell|dotenv|json] [--write <file>]
   link <link | check code | approval id | text>   an approval link the person can open, with a QR code
   deploy <link | id> [--wait <seconds>]            a deploy approval's state
   app                            how the person gets the shipkey app
   pair                           the link and QR code that pair the app with the issuer
   forget                         drop the local grant
+  cloud-setup [--platform claude|codex|cursor|copilot|generic] [--ref <commit>] [--env <name>]
+                                 what to add to a cloud environment's setup so every new container has shipkey
 
   pool list                      the deployment's key pools (needs a live grant with the gateway)
   pool add --pool <name> --provider <route> --origin test|prod --id <member> --secret <gateway secret name>
@@ -1087,7 +1433,7 @@ export async function main(argv) {
   let flags = {};
   try {
     // A command run by `exec` keeps its own flags: only what comes before the command is ours.
-    const cut = command === "exec" ? rest.findIndex((arg, i) => arg === "--" || (!arg.startsWith("--") && rest[i - 1] !== "--service")) : -1;
+    const cut = command === "exec" ? rest.findIndex((arg, i) => arg === "--" || (!arg.startsWith("--") && rest[i - 1] !== "--service" && rest[i - 1] !== "--cap")) : -1;
     const parsed = parseArgs(cut >= 0 ? rest.slice(0, cut) : rest);
     flags = parsed.flags;
     const args = cut >= 0 ? rest.slice(rest[cut] === "--" ? cut + 1 : cut) : parsed.args;

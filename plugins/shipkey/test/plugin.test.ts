@@ -42,11 +42,11 @@ describe("the plugin's files", () => {
     const skill = text("skills/shipkey/SKILL.md");
     expect(skill).toMatch(/^---\nname: shipkey\ndescription: .{80,1024}\n---\n/);
     const usage = text("skills/shipkey/shipkey-agent.mjs");
-    const known = [...usage.matchAll(/^  async (\w+)\(/gm)].map((match) => match[1]);
-    expect(known).toEqual(["setup", "request", "wait", "ensure", "status", "gateway", "env", "exec", "link", "deploy", "app", "pair", "pool", "forget"]);
-    for (const used of new Set([...skill.matchAll(/shipkey-agent (\w+)/g)].map((match) => match[1]))) expect(known).toContain(used);
+    const known = [...usage.matchAll(/^  async "?([\w-]+)"?\(/gm)].map((match) => match[1]);
+    expect(known).toEqual(["setup", "request", "wait", "ensure", "status", "gateway", "env", "exec", "why", "need", "link", "deploy", "app", "pair", "pool", "cloud-setup", "forget"]);
+    for (const used of new Set([...skill.matchAll(/shipkey-agent ([\w-]+)/g)].map((match) => match[1]))) expect(known).toContain(used);
     const commands = readdirSync(join(plugin, "commands"));
-    expect(commands.sort()).toEqual(["app.md", "approve-link.md", "gateway.md", "keys.md", "pair.md"]);
+    expect(commands.sort()).toEqual(["app.md", "approve-link.md", "cloud-setup.md", "gateway.md", "keys.md", "need.md", "pair.md"]);
     for (const name of commands) {
       const body = text(`commands/${name}`);
       expect(body).toMatch(/^---\ndescription: .+\n/);
@@ -62,7 +62,7 @@ describe("the plugin's files", () => {
 
   test("nothing in the plugin knows a deployment", () => {
     // Hosts a public plugin may name: documentation examples, this project's own pages, and standards.
-    const allowed = /^(([a-z0-9-]+\.)*example\.com|github\.com|shipkey\.dev|www\.w3\.org|127\.0\.0\.1|api\.openai\.com)$/;
+    const allowed = /^(([a-z0-9-]+\.)*example\.com|github\.com|shipkey\.dev|www\.w3\.org|127\.0\.0\.1|api\.openai\.com|api\.github\.com|raw\.githubusercontent\.com)$/;
     const checked = [...files(plugin), join(root, ".claude-plugin/marketplace.json"), join(root, ".agents/plugins/marketplace.json"), join(root, ".cursor-plugin/marketplace.json"), join(root, "gemini-extension.json")]
       .filter((path) => !path.endsWith(".png") && !path.includes("/test/"));   // what is installed; the tests name made-up hosts
     expect(checked.length).toBeGreaterThan(12);

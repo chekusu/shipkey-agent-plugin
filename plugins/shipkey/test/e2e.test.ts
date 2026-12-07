@@ -46,7 +46,11 @@ const realFetch = globalThis.fetch;
 function issuerEnv(origin: string, over: Partial<IssuerEnv> = {}): IssuerEnv {
   return {
     DB: db,
-    GRANT_MANIFEST: { tokenHours: 12, renewDays: 7, read: { keys: { workspace: ["SHARED_TEST_TOKEN"] } }, gateway: { providers: ["openai", "internal"] }, profiles: { deploy: { tokenHours: 2, renewDays: 1, gateway: { providers: ["openai"] } } } },
+    GRANT_MANIFEST: { tokenHours: 12, renewDays: 7, read: { keys: { workspace: ["SHARED_TEST_TOKEN"] } }, gateway: { providers: ["openai", "internal"] }, profiles: { deploy: { tokenHours: 2, renewDays: 1, gateway: { providers: ["openai"] } } },
+      capabilities: {
+        "mail.send": { mode: "once", tokenHours: 2, renewDays: 1, description: "Send mail", tier: "red", read: { keys: { mail: ["MAIL_TOKEN"] } } },
+        "dns.read": { mode: "standing", tokenHours: 12, renewDays: 7, description: "Read DNS", tier: "green", read: { keys: { dns: ["DNS_TOKEN"] } } }
+      } },
     APPROVERS: JSON.stringify([{ id: owner.id, name: "owner", publicKey: owner.publicKey }]),
     RP_ID: "127.0.0.1",
     RP_ORIGIN: origin,
@@ -57,6 +61,8 @@ function issuerEnv(origin: string, over: Partial<IssuerEnv> = {}): IssuerEnv {
     APPLE_APP_IDS: [APP_ID],
     CI_RULES: JSON.stringify([RULE]),
     [valueBinding("workspace", "SHARED_TEST_TOKEN")]: SHARED_VALUE,
+    [valueBinding("mail", "MAIL_TOKEN")]: "mail-value",
+    [valueBinding("dns", "DNS_TOKEN")]: "dns-value",
     ...over
   } as IssuerEnv;
 }
@@ -722,5 +728,156 @@ describe("the environment's own settings", () => {
   test("an issuer that cannot be reached is said plainly", async () => {
     const down = await run("down", ["ensure", "--json"], { SHIPKEY_ISSUER: "http://127.0.0.1:9" });
     expect(down).toMatchObject({ code: 1, json: { error: "unreachable" } });
+  });
+});
+
+describe("why the agent asks, and capabilities", () => {
+  let grantId: string;
+
+  test("ensure --why puts the reason in front of the owner; why adds it to what waits", async () => {
+    await run("caps", ["setup", "--issuer", issuerUrl, "--gateway", gatewayUrl, "--env", "caps-box"]);
+    const asked = await run("caps", ["ensure", "--json", "--why", "build the mail digest", "--capabilities", "dns.read"]);
+    expect(asked.code).toBe(2);
+    grantId = asked.json.id;
+    const found = await post(issuerUrl, "/approvals/find", { code: asked.json.code });
+    expect(found.data).toMatchObject({ id: grantId, why: "build the mail digest" });
+    expect((await run("caps", ["ensure", "--capabilities", "Not A Name"])).code).toBe(2);
+    const told = await run("caps", ["why", "--json", "send", "the", "weekly", "digest"]);
+    expect(told.code).toBe(0);
+    expect(told.json.told).toEqual([{ id: grantId, capability: null, ok: true, error: null }]);
+    expect((await post(issuerUrl, "/approvals/find", { code: asked.json.code })).data.why).toBe("send the weekly digest");
+    expect(saved("caps", "why.json").why).toBe("send the weekly digest");
+    expect((await run("caps", ["why"])).code).toBe(2);
+    await decide("approve", grantId, asked.json.code);
+    expect((await run("caps", ["wait", "--json"])).json.grant.live).toBe(true);
+  });
+
+  test("need asks for a capability with its reason; exec --cap uses it once the owner approved", async () => {
+    // No reason of its own (the one `why` saved is the grant's): nothing leaves this machine.
+    const bare = await run("caps", ["need", "mail.send"]);
+    expect(bare.code).toBe(2);
+    expect(bare.err).toContain("--why");
+    expect(existsSync(join(scratch, "caps", "caps", "waiting", "mail.send.json"))).toBe(false);
+    expect((await run("caps", ["exec", "--cap", "mail.send", "--", "node", "-e", "0"])).code).toBe(3);
+    const asked = await run("caps", ["need", "mail.send", "--why", "send the digest to subscribers", "--json"]);
+    expect(asked).toMatchObject({ code: 2, json: { capability: "mail.send", status: "pending", opensIn: "app" } });
+    expect(asked.json.link).toBe(`${issuerUrl}/#${asked.json.code}`);
+    const found = await post(issuerUrl, "/approvals/find", { code: asked.json.code });
+    expect(found.data).toMatchObject({ why: "send the digest to subscribers", capability: { name: "mail.send" } });
+    expect((await run("caps", ["status", "--json"])).json.capabilities.waiting).toEqual([{ name: "mail.send", id: asked.json.id, code: asked.json.code, link: asked.json.link }]);
+    expect((await run("caps", ["need", "mail.send", "--json"])).json).toMatchObject({ status: "pending", id: asked.json.id });
+    await decide("approve", asked.json.id, asked.json.code);
+    const held = await run("caps", ["need", "mail.send", "--json"]);
+    expect(held).toMatchObject({ code: 0, json: { status: "held", in: "capability" } });
+    expect(mode(join(scratch, "caps", "caps", "held", "mail.send.json"))).toBe(0o600);
+    const used = await run("caps", ["exec", "--cap", "mail.send", "--service", "mail", "--", "node", "-e", "console.log(process.env.MAIL_TOKEN)"]);
+    expect(used).toMatchObject({ code: 0 });
+    expect(used.out.trim()).toBe("mail-value");
+    expect((await run("caps", ["status"])).out).toContain("Capability mail.send: held for");
+  });
+
+  test("a capability the issuer does not have, and one asked without a grant", async () => {
+    const unknown = await run("caps", ["need", "no.such", "--why", "x", "--json"]);
+    expect(unknown).toMatchObject({ code: 1, json: { error: "unknown_capability" } });
+    await run("caps-none", ["setup", "--issuer", issuerUrl, "--env", "caps-none"]);
+    expect((await run("caps-none", ["need", "mail.send", "--why", "x"])).code).toBe(3);
+    expect((await run("caps-none", ["need", "Bad Name", "--why", "x"])).code).toBe(2);
+  });
+
+  test("a rejected capability is an answer", async () => {
+    const asked = await run("caps", ["need", "dns.read", "--why", "check the records", "--json"]);
+    expect(asked.code).toBe(2);
+    await decide("reject", asked.json.id, asked.json.code);
+    const answer = await run("caps", ["need", "dns.read", "--json"]);
+    expect(answer).toMatchObject({ code: 1, json: { status: "rejected" } });
+    expect(existsSync(join(scratch, "caps", "caps", "waiting", "dns.read.json"))).toBe(false);
+  });
+
+  test("SHIPKEY_ENV_KEY_FILE gives a new container its environment key", async () => {
+    const envKey = readFileSync(join(scratch, "env-key.txt"), "utf8");
+    const keyFile = join(scratch, "env-key-file");
+    writeFileSync(keyFile, `${envKey}\n`);
+    seen = [];
+    const got = await run("keyfile", ["ensure", "--json"], { SHIPKEY_ISSUER: issuerUrl, SHIPKEY_GATEWAY: gatewayUrl, SHIPKEY_ENV_KEY_FILE: keyFile });
+    expect(got.code).toBe(0);
+    expect(seen.find((request) => request.path === "/grants")?.headers["x-cloud-env-key"]).toBe(envKey);
+  });
+});
+
+describe("a cloud environment's setup", () => {
+  const SCRIPT_BODY = readFileSync(SCRIPT, "utf8");
+  const QR_BODY = readFileSync(join(import.meta.dir, "../skills/shipkey/qr.mjs"), "utf8");
+  const REF = "0123456789abcdef0123456789abcdef01234567";
+  let source: string;
+  const sha = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+
+  beforeAll(() => {
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/commits/main") return Response.json({ sha: REF });
+      if (path === `/raw/${REF}/plugins/shipkey/skills/shipkey/shipkey-agent.mjs`) return new Response(SCRIPT_BODY);
+      if (path === `/raw/${REF}/plugins/shipkey/skills/shipkey/qr.mjs`) return new Response(QR_BODY);
+      return new Response("no", { status: 404 });
+    } });
+    servers.push(server);
+    source = `http://127.0.0.1:${server.port}`;
+  });
+
+  const plan = (home: string, args: string[]) => run(home, ["cloud-setup", ...args], { SHIPKEY_PLUGIN_RAW: `${source}/raw`, SHIPKEY_PLUGIN_API: `${source}/api` });
+
+  test("pins the script by commit and sha256, and names this deployment", async () => {
+    const done = await plan("main", ["--platform", "claude", "--json"]);
+    expect(done.code).toBe(0);
+    expect(done.json.ref).toBe(REF);
+    expect(done.json.files["shipkey-agent.mjs"].sha256).toBe(sha(SCRIPT_BODY));
+    expect(done.json.settings).toEqual({ SHIPKEY_ISSUER: issuerUrl, SHIPKEY_GATEWAY: gatewayUrl, SHIPKEY_ENV: "claude-cloud" });
+    expect(done.json.hosts).toEqual([new URL(issuerUrl).host, new URL(gatewayUrl).host]);
+    const setup = done.json.steps[0].body;
+    expect(setup).toContain(`ref=${REF}`);
+    expect(setup).toContain(`echo "${sha(QR_BODY)}  $dir/qr.mjs.part" | sha256sum -c --status`);
+    expect(setup).toContain("~/.claude/CLAUDE.md");
+    expect(done.json.steps.map((step: any) => step.title)).toContain("Network secret (the environment key)");
+  });
+
+  test("the install it prints works, and refuses a file that does not match", async () => {
+    const done = await plan("main", ["--platform", "generic", "--json", "--env", "box-one"]);
+    const target = mkdtempSync(join(tmpdir(), "shipkey-install-"));
+    // Not root here (or root with /usr/local/bin): run it with a bin that is not writable, so it goes to ~/.local/bin.
+    const install = done.json.steps[0].body.replace("bin=/usr/local/bin", `bin=${join(target, "readonly")}`);
+    // Asynchronously: the files come from a server in this process.
+    const sh = async (script: string, home: string) => {
+      const child = Bun.spawn(["bash", "-c", script], { env: { PATH: process.env.PATH ?? "", HOME: home }, stdout: "pipe", stderr: "pipe" });
+      const [err, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+      return { err, code };
+    };
+    expect((await sh(install, target)).code).toBe(0);
+    const installed = Bun.spawnSync([join(target, ".local/bin/shipkey-agent"), "--version"], { env: { PATH: process.env.PATH ?? "" } });
+    expect(installed.stdout.toString().trim()).toMatch(/^\d+\.\d+\.\d+$/);
+    // Its directory was not on PATH: a login shell finds it all the same.
+    expect(readFileSync(join(target, ".profile"), "utf8")).toContain(`export PATH="${join(target, ".local/bin")}:$PATH"  # shipkey-agent PATH`);
+    const elsewhere = mkdtempSync(join(tmpdir(), "shipkey-bad-"));
+    const broken = await sh(install.replace(sha(QR_BODY), "0".repeat(64)).replace(join(target, "readonly"), join(elsewhere, "readonly")), elsewhere);
+    expect(broken.code).toBe(0);
+    expect(broken.err).toContain("not installed");
+    expect(existsSync(join(elsewhere, ".local/bin/shipkey-agent"))).toBe(false);
+    rmSync(elsewhere, { recursive: true, force: true });
+    rmSync(target, { recursive: true, force: true });
+  });
+
+  test("every platform says where each piece goes; bad input is refused", async () => {
+    for (const platform of ["claude", "codex", "cursor", "copilot", "generic"]) {
+      const done = await plan("main", ["--platform", platform]);
+      expect(done.code).toBe(0);
+      expect(done.out).toContain("shipkey-agent ensure --why");
+      expect(done.out).toContain("sha256sum -c");
+    }
+    expect((await plan("main", ["--platform", "nowhere"])).code).toBe(2);
+    expect((await plan("main", ["--ref", "main"])).code).toBe(2);
+    expect((await plan("fresh-cloud", ["--platform", "cursor", "--json"])).json.settings.SHIPKEY_ISSUER).toBe("https://<your issuer>");
+  });
+
+  test("an environment variable that names the address given to setup keeps what setup learned", async () => {
+    const status = await run("main", ["status", "--json"], { SHIPKEY_ISSUER: `${issuerUrl}/` });
+    expect(status.json).toMatchObject({ issuer: issuerUrl, name: "Test keys" });
   });
 });
