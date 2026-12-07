@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chekusu/shipkey/main/brand/logo/shipkey/shipkey-lockup-white.svg">
+    <img src="https://raw.githubusercontent.com/chekusu/shipkey/main/brand/logo/shipkey/shipkey-lockup.svg" alt="shipkey" width="260">
+  </picture>
+</p>
+
 # shipkey for coding agents
 
 The [shipkey](https://github.com/chekusu/shipkey) plugin for Claude Code, Codex, Cursor and Gemini CLI. Your agent
