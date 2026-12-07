@@ -116,7 +116,7 @@ Never put a consumer subscription's login (a Claude Pro or Max sign-in, say) in 
 ## Setting up a deployment
 
 When the person has no issuer or gateway yet, they deploy both in their own Cloudflare account. Follow
-https://github.com/chekusu/shipkey#self-hosting step by step with them: the issuer, their passkey as approver, the
+https://github.com/chekusu/shipkey/blob/main/docs/gateway.md#self-hosting step by step with them: the issuer, their passkey as approver, the
 manifest (what a grant gives), then the gateway with its provider keys. The provider keys are typed by the person
 into `wrangler secret put`; you never see them. Afterwards run `setup` here and `gateway check`.
 

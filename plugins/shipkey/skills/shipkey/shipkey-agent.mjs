@@ -33,7 +33,7 @@ import { qrSvg, qrText } from "./qr.mjs";
 
 export const VERSION = "0.2.1";
 const APP_SOURCE = "https://github.com/chekusu/shipkey-ios";
-const DOCS = "https://github.com/chekusu/shipkey#keys-for-cloud-agents-gateway-and-issuer";
+const DOCS = "https://github.com/chekusu/shipkey/blob/main/docs/gateway.md";
 
 // How each gateway route is used by its SDKs: the base URL variable, the path under the route, the key variable.
 // The routes a deployment serves and the ones a grant may call are its own; these are only the names.
