@@ -757,7 +757,7 @@ describe("why the agent asks, and capabilities", () => {
     const bare = await run("caps", ["need", "mail.send"]);
     expect(bare.code).toBe(2);
     expect(bare.err).toContain("--why");
-    expect(existsSync(join(scratch, "caps", "caps", "mail.send.pending.json"))).toBe(false);
+    expect(existsSync(join(scratch, "caps", "caps", "waiting", "mail.send.json"))).toBe(false);
     expect((await run("caps", ["exec", "--cap", "mail.send", "--", "node", "-e", "0"])).code).toBe(3);
     const asked = await run("caps", ["need", "mail.send", "--why", "send the digest to subscribers", "--json"]);
     expect(asked).toMatchObject({ code: 2, json: { capability: "mail.send", status: "pending", opensIn: "app" } });
@@ -769,7 +769,7 @@ describe("why the agent asks, and capabilities", () => {
     await decide("approve", asked.json.id, asked.json.code);
     const held = await run("caps", ["need", "mail.send", "--json"]);
     expect(held).toMatchObject({ code: 0, json: { status: "held", in: "capability" } });
-    expect(mode(join(scratch, "caps", "caps", "mail.send.json"))).toBe(0o600);
+    expect(mode(join(scratch, "caps", "caps", "held", "mail.send.json"))).toBe(0o600);
     const used = await run("caps", ["exec", "--cap", "mail.send", "--service", "mail", "--", "node", "-e", "console.log(process.env.MAIL_TOKEN)"]);
     expect(used).toMatchObject({ code: 0 });
     expect(used.out.trim()).toBe("mail-value");
@@ -790,7 +790,7 @@ describe("why the agent asks, and capabilities", () => {
     await decide("reject", asked.json.id, asked.json.code);
     const answer = await run("caps", ["need", "dns.read", "--json"]);
     expect(answer).toMatchObject({ code: 1, json: { status: "rejected" } });
-    expect(existsSync(join(scratch, "caps", "caps", "dns.read.pending.json"))).toBe(false);
+    expect(existsSync(join(scratch, "caps", "caps", "waiting", "dns.read.json"))).toBe(false);
   });
 
   test("SHIPKEY_ENV_KEY_FILE gives a new container its environment key", async () => {
@@ -853,6 +853,8 @@ describe("a cloud environment's setup", () => {
     expect((await sh(install, target)).code).toBe(0);
     const installed = Bun.spawnSync([join(target, ".local/bin/shipkey-agent"), "--version"], { env: { PATH: process.env.PATH ?? "" } });
     expect(installed.stdout.toString().trim()).toMatch(/^\d+\.\d+\.\d+$/);
+    // Its directory was not on PATH: a login shell finds it all the same.
+    expect(readFileSync(join(target, ".profile"), "utf8")).toContain(`export PATH="${join(target, ".local/bin")}:$PATH"  # shipkey-agent PATH`);
     const elsewhere = mkdtempSync(join(tmpdir(), "shipkey-bad-"));
     const broken = await sh(install.replace(sha(QR_BODY), "0".repeat(64)).replace(join(target, "readonly"), join(elsewhere, "readonly")), elsewhere);
     expect(broken.code).toBe(0);

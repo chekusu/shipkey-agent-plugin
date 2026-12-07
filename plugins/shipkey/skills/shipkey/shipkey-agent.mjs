@@ -222,9 +222,9 @@ const waitingFor = (cfg) => {
 };
 
 // A capability (something only some environments need for some tasks: sending mail, writing DNS) is a grant of its
-// own next to the environment's, kept under caps/<name>.json; its request waits in caps/<name>.pending.json.
+// own next to the environment's, kept under caps/held/<name>.json; its request waits in caps/waiting/<name>.json.
 const CAPABILITY = /^[a-z0-9][a-z0-9.-]{0,40}$/;
-const capFiles = (name) => ({ grant: `caps/${name}.json`, pending: `caps/${name}.pending.json` });
+const capFiles = (name) => ({ grant: `caps/held/${name}.json`, pending: `caps/waiting/${name}.json` });
 const sameIssuer = (cfg, item) => Boolean(item) && item.issuer === cfg.issuer;
 
 function capabilityName(value, usage) {
@@ -235,20 +235,14 @@ function capabilityName(value, usage) {
 
 /** The capabilities this machine holds or waits for, from caps/. */
 function capabilityFiles(cfg) {
-  let names = [];
-  try { names = fs.readdirSync(file("caps")); } catch { /* none yet */ }
-  const held = [];
-  const waiting = [];
-  for (const name of names.sort()) {
-    const waits = name.endsWith(".pending.json");
-    const cap = name.slice(0, -(waits ? ".pending.json" : ".json").length);
-    if (!name.endsWith(".json") || !CAPABILITY.test(cap)) continue;
-    const item = read(`caps/${name}`);
-    if (!sameIssuer(cfg, item)) continue;
-    if (waits) waiting.push({ name: cap, ...item });
-    else if (live(item)) held.push({ name: cap, ...item });
-  }
-  return { held, waiting };
+  const list = (kind) => {
+    let names = [];
+    try { names = fs.readdirSync(file(`caps/${kind}`)); } catch { /* none yet */ }
+    return names.sort().filter((name) => name.endsWith(".json") && CAPABILITY.test(name.slice(0, -5)))
+      .map((name) => ({ name: name.slice(0, -5), ...read(`caps/${kind}/${name}`) }))
+      .filter((item) => sameIssuer(cfg, item));
+  };
+  return { held: list("held").filter(live), waiting: list("waiting") };
 }
 
 /** Why this environment asks, in the agent's words: --why, else what `why` saved in the last 12 hours, else SHIPKEY_WHY. */
@@ -766,7 +760,10 @@ function installScript(pin, settings) {
     '  [ -w "$bin" ] || { bin="$HOME/.local/bin"; mkdir -p "$bin" || exit 1; }',
     `  printf '#!/bin/sh\\nexec node "%s/shipkey-agent.mjs" "$@"\\n' "$dir" > "$bin/shipkey-agent" || exit 1`,
     '  chmod +x "$bin/shipkey-agent"',
+    "  # Not on PATH (a user who cannot write /usr/local/bin, a shell that leaves ~/.local/bin out): the login files add it.",
+    '  case ":$PATH:" in *":$bin:"*) ;; *) for rc in "$HOME/.profile" "$HOME/.bashrc"; do grep -qs "shipkey-agent PATH" "$rc" || echo "export PATH=\\"$bin:\\$PATH\\"  # shipkey-agent PATH" >> "$rc"; done ;; esac',
     ") || echo \"shipkey-agent: not installed (download or checksum failed)\" >&2",
+    'export PATH="$PATH:$HOME/.local/bin"',
     ...(known ? [
       "# Learns what the issuer says about itself (its app, its provisioner). Without network here, the variables do.",
       `shipkey-agent setup --issuer ${shellQuote(settings.SHIPKEY_ISSUER)}${settings.SHIPKEY_GATEWAY ? ` --gateway ${shellQuote(settings.SHIPKEY_GATEWAY)}` : ""} --env ${shellQuote(settings.SHIPKEY_ENV)} >/dev/null 2>&1 || true`
