@@ -61,7 +61,12 @@ describe("the plugin's files", () => {
     // The bundled server never sends the environment key: with SHIPKEY_ISSUER unset it is the demo issuer's.
     expect(JSON.stringify(claude)).not.toContain("SHIPKEY_ENV_KEY");
     const codex = json("plugins/shipkey/.codex-plugin/plugin.json");
-    expect(json(join("plugins/shipkey", codex.mcpServers)).mcpServers.shipkey).toEqual({ type: "http", url: "https://demo.shipkey.dev/mcp" });
+    // The OpenAI directory needs the server's auth declared; the demo issuer's MCP server takes none.
+    expect(json(join("plugins/shipkey", codex.mcpServers)).mcpServers.shipkey).toEqual({
+      type: "http",
+      url: "https://demo.shipkey.dev/mcp",
+      extensions: { "com.openai": { auth: { type: "none" } } },
+    });
     const cursor = json("plugins/shipkey/.cursor-plugin/plugin.json");
     expect(json(join("plugins/shipkey", cursor.mcpServers)).mcpServers.shipkey).toEqual({ url: "https://demo.shipkey.dev/mcp" });
     expect(json("gemini-extension.json").mcpServers.shipkey).toEqual({ httpUrl: "https://demo.shipkey.dev/mcp" });
