@@ -17,6 +17,8 @@ holding your API keys:
   Cursor cloud agents, the Copilot coding agent): the script pinned by commit and sha256, the variables, where the
   environment key goes, the hosts to allow, and the note the agent reads at start.
 - **Get the app, pair it, set up or check the gateway**: `/shipkey:app`, `/shipkey:pair`, `/shipkey:gateway`.
+- **An MCP server.** The plugin declares your issuer's MCP server (`<issuer>/mcp`): the same requests as tools, for
+  hosts and apps that call tools rather than run a script ("MCP server" below). It never hands out a credential.
 
 The plugin knows no deployment. You tell the agent your issuer's address once; everything else it reads from the
 issuer itself.
@@ -61,6 +63,7 @@ node shipkey-agent.mjs why "re-running the failed eval"               # adds the
 node shipkey-agent.mjs need mail.send --why "send the release notes"  # a capability, approved on its own
 node shipkey-agent.mjs exec --cap mail.send -- ./send.sh
 node shipkey-agent.mjs cloud-setup --platform codex                   # setup script, variables, secret, hosts
+node shipkey-agent.mjs mcp --host codex                               # the issuer's MCP server, for a host's settings
 ```
 
 | Setting | |
@@ -77,6 +80,26 @@ node shipkey-agent.mjs cloud-setup --platform codex                   # setup sc
 
 What it keeps from the agent's eyes: tokens are stored with mode 600 and printed only by `env --export`; `status`,
 `gateway` and `env` show names and addresses. `exec` and `env --write` are how a command gets them.
+
+## MCP server
+
+Every shipkey issuer answers MCP at `<issuer>/mcp` (Streamable HTTP): `get_deployment`, `request_grant`,
+`wait_for_approval`, `add_reason`, `list_capabilities`, `request_capability`, `get_status` and `check_deploy`. They
+ask, explain and wait; they never return a token or a key and approve nothing: every request waits for your passkey
+with its check code, as from the script. The credentials still reach an environment through its environment key and
+the script (`ensure`, `exec`) where its commands run. Details: [the issuer's README, MCP](https://github.com/chekusu/shipkey/blob/main/packages/issuer/README.md#mcp).
+
+The plugin declares the server for each host. Until you name your issuer it is the **demo issuer**
+(`https://demo.shipkey.dev/mcp`), whose made-up requests read as approved after 15 seconds and which issues nothing,
+so the tools can be tried without a deployment. To use yours:
+
+| Host | |
+| --- | --- |
+| Claude Code | Set `SHIPKEY_ISSUER` in the environment Claude Code starts in, e.g. `env` in `settings.json`; the plugin's `.mcp.json` follows it. It never sends the environment key (its fallback is the demo issuer): on the web the issuer host's network secret adds it, elsewhere `node shipkey-agent.mjs mcp --host claude` prints a server of your own, pinned to your issuer, that sends it |
+| Codex, Cursor, Gemini CLI, ChatGPT | Add a server named for your issuer in the host's own settings: `node shipkey-agent.mjs mcp --host codex` (or `cursor`, `gemini`, `chatgpt`) prints it for the issuer you set up |
+
+The environment key tells the server which environment asks (`x-cloud-env-key`, or a bearer token where the host can
+only send that); without it the caller is a new environment that can ask for a grant and nothing else.
 
 ## Links and the app
 

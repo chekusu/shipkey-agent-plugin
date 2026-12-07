@@ -43,7 +43,7 @@ describe("the plugin's files", () => {
     expect(skill).toMatch(/^---\nname: shipkey\ndescription: .{80,1024}\n---\n/);
     const usage = text("skills/shipkey/shipkey-agent.mjs");
     const known = [...usage.matchAll(/^  async "?([\w-]+)"?\(/gm)].map((match) => match[1]);
-    expect(known).toEqual(["setup", "request", "wait", "ensure", "status", "gateway", "env", "exec", "why", "need", "link", "deploy", "app", "pair", "pool", "cloud-setup", "forget"]);
+    expect(known).toEqual(["setup", "request", "wait", "ensure", "status", "gateway", "env", "exec", "why", "need", "link", "deploy", "app", "pair", "pool", "cloud-setup", "mcp", "forget"]);
     for (const used of new Set([...skill.matchAll(/shipkey-agent ([\w-]+)/g)].map((match) => match[1]))) expect(known).toContain(used);
     const commands = readdirSync(join(plugin, "commands"));
     expect(commands.sort()).toEqual(["app.md", "approve-link.md", "cloud-setup.md", "gateway.md", "keys.md", "need.md", "pair.md"]);
@@ -55,14 +55,27 @@ describe("the plugin's files", () => {
     expect(existsSync(join(plugin, "skills/shipkey/shipkey-agent.mjs"))).toBe(true);
   });
 
+  test("every host declares the issuer's MCP server, the demo's until the person names theirs", () => {
+    const claude = json("plugins/shipkey/.mcp.json").mcpServers.shipkey;
+    expect(claude).toEqual({ type: "http", url: "${SHIPKEY_ISSUER:-https://demo.shipkey.dev}/mcp" });
+    // The bundled server never sends the environment key: with SHIPKEY_ISSUER unset it is the demo issuer's.
+    expect(JSON.stringify(claude)).not.toContain("SHIPKEY_ENV_KEY");
+    const codex = json("plugins/shipkey/.codex-plugin/plugin.json");
+    expect(json(join("plugins/shipkey", codex.mcpServers)).mcpServers.shipkey).toEqual({ type: "http", url: "https://demo.shipkey.dev/mcp" });
+    const cursor = json("plugins/shipkey/.cursor-plugin/plugin.json");
+    expect(json(join("plugins/shipkey", cursor.mcpServers)).mcpServers.shipkey).toEqual({ url: "https://demo.shipkey.dev/mcp" });
+    expect(json("gemini-extension.json").mcpServers.shipkey).toEqual({ httpUrl: "https://demo.shipkey.dev/mcp" });
+  });
+
   test("every gateway preset has its SDK variables", () => {
     expect(Object.keys(PROVIDERS).sort()).toEqual(Object.keys(PRESETS).sort());
     for (const [name, preset] of Object.entries(PRESETS)) expect(PROVIDERS[name as keyof typeof PROVIDERS].key).toBe(preset.key);
   });
 
   test("nothing in the plugin knows a deployment", () => {
-    // Hosts a public plugin may name: documentation examples, this project's own pages, and standards.
-    const allowed = /^(([a-z0-9-]+\.)*example\.com|github\.com|shipkey\.dev|www\.w3\.org|127\.0\.0\.1|api\.openai\.com|api\.github\.com|raw\.githubusercontent\.com)$/;
+    // Hosts a public plugin may name: documentation examples, this project's own pages (and its demo issuer, which
+    // issues nothing), and standards.
+    const allowed = /^(([a-z0-9-]+\.)*example\.com|github\.com|shipkey\.dev|demo\.shipkey\.dev|www\.w3\.org|127\.0\.0\.1|api\.openai\.com|api\.github\.com|raw\.githubusercontent\.com)$/;
     const checked = [...files(plugin), join(root, ".claude-plugin/marketplace.json"), join(root, ".agents/plugins/marketplace.json"), join(root, ".cursor-plugin/marketplace.json"), join(root, "gemini-extension.json")]
       .filter((path) => !path.endsWith(".png") && !path.includes("/test/"));   // what is installed; the tests name made-up hosts
     expect(checked.length).toBeGreaterThan(12);

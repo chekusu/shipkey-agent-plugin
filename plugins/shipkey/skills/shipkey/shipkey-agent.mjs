@@ -37,7 +37,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { qrSvg, qrText } from "./qr.mjs";
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
 const APP_SOURCE = "https://github.com/chekusu/shipkey-ios";
 const DOCS = "https://github.com/chekusu/shipkey/blob/main/docs/gateway.md";
 const PLUGIN_REPO = "chekusu/shipkey-agent-plugin";
@@ -1326,12 +1326,62 @@ const commands = {
     return 0;
   },
 
+  // The issuer's MCP server (<issuer>/mcp) for a host the person uses: where its address and the environment key go.
+  async mcp(flags) {
+    const host = flags.host ?? "all";
+    if (![...Object.keys(MCP_HOSTS), "all"].includes(host)) throw new Failure("usage", `mcp [--host ${Object.keys(MCP_HOSTS).join("|")}]`, 2);
+    const cfg = config({ required: false });
+    const url = `${cfg.issuer ?? "https://<your issuer>"}/mcp`;
+    const shown = host === "all" ? Object.keys(MCP_HOSTS) : [host];
+    const plans = Object.fromEntries(shown.map((name) => [name, MCP_HOSTS[name](url)]));
+    const text = [
+      `The issuer's MCP server: ${url}`,
+      cfg.issuer ? "" : "No issuer is set up here: run setup --issuer <url> first, or put the person's issuer in its place.",
+      "It asks, explains and waits; it never hands out a credential. The environment key, where it is set (SHIPKEY_ENV_KEY), tells it which environment asks.",
+      "",
+      ...shown.flatMap((name) => [`${plans[name].title}:`, ...plans[name].lines.map((line) => `  ${line}`), ""])
+    ].filter((line, i, all) => line !== "" || all[i - 1] !== "").join("\n");
+    say(flags, { url, hosts: plans }, text);
+    return 0;
+  },
+
   async forget(flags) {
     remove("grant.json");
     remove("pending.json");
     say(flags, { ok: true }, "Dropped the local grant and request. The grant itself lives until it expires; only its owner can revoke it (the issuer's page, Grants).");
     return 0;
   }
+};
+
+// Where each host takes the issuer's MCP server. The plugin declares the demo issuer's; a person with their own issuer
+// sets SHIPKEY_ISSUER (Claude Code reads it in the plugin's .mcp.json) or adds a server of their own here. A declaration whose
+// URL can fall back to the demo issuer never carries the environment key.
+const MCP_HOSTS = {
+  claude: (url) => ({
+    title: "Claude Code",
+    lines: [
+      `The plugin's server follows SHIPKEY_ISSUER (set it in the environment Claude Code starts in, e.g. "env" in settings.json) and never sends the environment key, so it cannot reach the demo issuer.`,
+      "In Claude Code on the web, the network secret for the issuer's host (cloud-setup) adds the environment key to the plugin's server.",
+      "Elsewhere, to send the key, add a server of your own pinned to your issuer (.mcp.json, or ~/.claude.json for every project):",
+      JSON.stringify({ mcpServers: { "shipkey-issuer": { type: "http", url, headers: { "x-cloud-env-key": "${SHIPKEY_ENV_KEY}" } } } })
+    ]
+  }),
+  codex: (url) => ({
+    title: "Codex (~/.codex/config.toml)",
+    lines: ["[mcp_servers.shipkey]", `url = "${url}"`, 'bearer_token_env_var = "SHIPKEY_ENV_KEY"   # only where the variable is set']
+  }),
+  cursor: (url) => ({
+    title: "Cursor (~/.cursor/mcp.json)",
+    lines: [JSON.stringify({ mcpServers: { shipkey: { url, headers: { "x-cloud-env-key": "${env:SHIPKEY_ENV_KEY}" } } } })]
+  }),
+  gemini: (url) => ({
+    title: "Gemini CLI (~/.gemini/settings.json)",
+    lines: [JSON.stringify({ mcpServers: { shipkey: { httpUrl: url, headers: { "x-cloud-env-key": "$SHIPKEY_ENV_KEY" } } } })]
+  }),
+  chatgpt: (url) => ({
+    title: "ChatGPT (developer mode: Settings, Apps, Create)",
+    lines: [`MCP server URL: ${url}`, "Authentication: none. Every request still waits for the person's passkey."]
+  })
 };
 
 function showPendingText(cfg, pending, flags, reused) {
@@ -1413,6 +1463,8 @@ const USAGE = `shipkey-agent ${VERSION}: grants, approval links and the gateway 
   forget                         drop the local grant
   cloud-setup [--platform claude|codex|cursor|copilot|generic] [--ref <commit>] [--env <name>]
                                  what to add to a cloud environment's setup so every new container has shipkey
+  mcp [--host claude|codex|cursor|gemini|chatgpt]
+                                 the issuer's MCP server, and where a host takes it
 
   pool list                      the deployment's key pools (needs a live grant with the gateway)
   pool add --pool <name> --provider <route> --origin test|prod --id <member> --secret <gateway secret name>
