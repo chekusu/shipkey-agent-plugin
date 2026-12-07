@@ -11,7 +11,7 @@
   "mcpServers": "./mcp/codex.json",
   "interface": {
     "displayName": "shipkey",
-    "shortDescription": "Passkey-approved, short-lived keys for your agent",
+    "shortDescription": "Passkey-approved agent keys",
     "longDescription": "Keys for your coding agent without handing it your keys: ask your own shipkey deployment for a short-lived grant, approve it on your phone with a passkey, and call model APIs through your gateway.",
     "developerName": "Chekusu",
     "category": "Developer Tools",
@@ -24,6 +24,12 @@
       "Set up shipkey with my issuer",
       "Get a shipkey grant and give me the approval link",
       "How do I get the shipkey app?"
-    ]
+    ],
+    "websiteURL": "https://shipkey.dev",
+    "supportURL": "https://shipkey.dev/support",
+    "privacyPolicyURL": "https://shipkey.dev/privacy",
+    "termsOfServiceURL": "https://github.com/chekusu/shipkey-agent-plugin/blob/main/LICENSE",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
   }
 }

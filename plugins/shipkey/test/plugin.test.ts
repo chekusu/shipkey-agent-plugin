@@ -67,6 +67,13 @@ describe("the plugin's files", () => {
     expect(json("gemini-extension.json").mcpServers.shipkey).toEqual({ httpUrl: "https://demo.shipkey.dev/mcp" });
   });
 
+  test("the Codex manifest has what the OpenAI plugin directory lists", () => {
+    const listing = json("plugins/shipkey/.codex-plugin/plugin.json").interface;
+    expect(listing.shortDescription.length).toBeLessThanOrEqual(30);
+    for (const key of ["websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL"]) expect(listing[key]).toMatch(/^https:\/\//);
+    for (const key of ["composerIcon", "logo"]) expect(existsSync(join(plugin, listing[key]))).toBe(true);
+  });
+
   test("every gateway preset has its SDK variables", () => {
     expect(Object.keys(PROVIDERS).sort()).toEqual(Object.keys(PRESETS).sort());
     for (const [name, preset] of Object.entries(PRESETS)) expect(PROVIDERS[name as keyof typeof PROVIDERS].key).toBe(preset.key);
