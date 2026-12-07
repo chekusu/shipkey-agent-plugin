@@ -1,7 +1,7 @@
 # shipkey for coding agents
 
 A plugin that lets your coding agent (Claude Code, Codex, Cursor, Gemini CLI, or anything that can run a Node
-script) use **your own** [shipkey deployment](https://github.com/chekusu/shipkey#keys-for-cloud-agents-gateway-and-issuer) instead of
+script) use **your own** [shipkey deployment](https://github.com/chekusu/shipkey/blob/main/docs/gateway.md) instead of
 holding your API keys:
 
 - **Ask for a grant.** The agent asks your issuer and shows you a check code, an approval link and a QR code.
