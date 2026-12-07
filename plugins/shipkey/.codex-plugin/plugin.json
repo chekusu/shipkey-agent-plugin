@@ -28,7 +28,7 @@
     "websiteURL": "https://shipkey.dev",
     "supportURL": "https://shipkey.dev/support",
     "privacyPolicyURL": "https://shipkey.dev/privacy",
-    "termsOfServiceURL": "https://github.com/chekusu/shipkey-agent-plugin/blob/main/LICENSE",
+    "termsOfServiceURL": "https://shipkey.dev/terms",
     "composerIcon": "./assets/icon.png",
     "logo": "./assets/icon.png"
   }
