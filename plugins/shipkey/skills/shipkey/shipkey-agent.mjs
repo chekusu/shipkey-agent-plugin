@@ -53,6 +53,8 @@ export const PROVIDERS = {
   runpod: { key: "RUNPOD_KEY", base: "RUNPOD_ENDPOINT_BASE_URL", path: "/v2" },
   "runpod-rest": { key: "RUNPOD_KEY", base: "RUNPOD_REST_BASE_URL", path: "" },
   "runpod-graphql": { key: "RUNPOD_KEY", base: "RUNPOD_API_BASE_URL", path: "" },
+  // App Store Connect: the gateway signs the JWT Apple asks for, so the token goes in as the bearer.
+  asc: { key: "ASC_PRIVATE_KEY", base: "ASC_BASE_URL", path: "" },
   browseruse: { key: "BROWSERUSE_API_KEY", base: "BROWSERUSE_BASE_URL", path: "" }
 };
 
