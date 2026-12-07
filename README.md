@@ -46,6 +46,11 @@ prompt injection, a malicious dependency, a shared log. With this plugin the age
   lasts hours. No code changes.
 - **Deploys wait for you.** When a deploy prints "Waiting for a passkey approval", the agent hands you the link and
   waits; it does not look for a way around it.
+- **It says why, and asks for more only when it needs it.** Every request carries the agent's reason, shown to you
+  first. Sending mail or writing DNS is a capability of its own, asked for and approved separately.
+- **It joins your cloud environment.** In Claude Code on the web, Codex cloud, Cursor or the Copilot coding agent, the
+  agent prints the setup script, variables and secret to add, so every new container has shipkey and renews by itself
+  while your approval lasts.
 
 The plugin knows no deployment. You tell the agent your issuer's address once; it reads everything else from the
 issuer. To run your own issuer and gateway, see
@@ -76,6 +81,8 @@ Then tell it your issuer:
 | `/shipkey:app` | How to get the phone app, and whether your issuer's links open in it |
 | `/shipkey:pair` | Pair the app with your issuer, so requests arrive as notifications |
 | `/shipkey:gateway [issuer] [gateway]` | Set up or check the issuer and gateway |
+| `/shipkey:need <capability> <why>` | A capability the grant leaves out, with the reason you read first |
+| `/shipkey:cloud-setup [platform]` | What to add to a cloud environment's setup so every container has shipkey |
 
 Other agents run the same thing as a script, `node shipkey-agent.mjs …` (Node 18+, no dependencies). Every command and
 setting: [plugins/shipkey/README.md](plugins/shipkey/README.md).
