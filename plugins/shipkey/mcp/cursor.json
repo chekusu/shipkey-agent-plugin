@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "shipkey": {
+      "url": "https://demo.shipkey.dev/mcp"
+    }
+  }
+}

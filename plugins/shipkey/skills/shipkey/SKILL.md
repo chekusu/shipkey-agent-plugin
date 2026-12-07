@@ -160,6 +160,20 @@ These are the person's settings. Show them what to paste, or change them only wi
 change. The environment key is theirs: they type it into the secret field themselves, never into the chat. The
 person gets it once, when they approve the environment's first request.
 
+## MCP tools
+
+The issuer also answers MCP at `<issuer>/mcp`, and the plugin declares it, so you may have its tools: `get_deployment`,
+`request_grant`, `wait_for_approval`, `add_reason`, `list_capabilities`, `request_capability`, `get_status`,
+`check_deploy`. They follow the same rules as the script: say why, give the person the check code and the link exactly
+as returned, then wait. They never return a credential. When you can run commands, use the script for anything that
+needs the keys (`ensure`, `exec`); the tools are for asking, explaining and checking, and for hosts without a shell.
+
+- After a new environment is approved, the person gets its **environment key** on the approval page. It goes into the
+  environment's secrets (`cloud-setup` says where), never into the chat. Then `ensure` gets the grant without asking.
+- `get_deployment` answering "Demo issuer" means the tools point at shipkey's demo, which issues nothing. Ask the
+  person for their issuer and show them where it goes: `shipkey-agent mcp --host <their host>`.
+- A capability of mode `once` is asked for with `need` where the commands run; the tools refuse it.
+
 ## Setting up a deployment
 
 When the person has no issuer or gateway yet, they deploy both in their own Cloudflare account. Follow

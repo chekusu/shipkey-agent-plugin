@@ -48,6 +48,8 @@ prompt injection, a malicious dependency, a shared log. With this plugin the age
   waits; it does not look for a way around it.
 - **It says why, and asks for more only when it needs it.** Every request carries the agent's reason, shown to you
   first. Sending mail or writing DNS is a capability of its own, asked for and approved separately.
+- **It comes with an MCP server.** Your issuer answers MCP at `<issuer>/mcp`, and the plugin declares it: hosts that
+  call tools ask, explain and wait with them. Tools never return a key; every request still waits for your passkey.
 - **It joins your cloud environment.** In Claude Code on the web, Codex cloud, Cursor or the Copilot coding agent, the
   agent prints the setup script, variables and secret to add, so every new container has shipkey and renews by itself
   while your approval lasts.
