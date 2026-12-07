@@ -1354,13 +1354,16 @@ const commands = {
 };
 
 // Where each host takes the issuer's MCP server. The plugin declares the demo issuer's; a person with their own issuer
-// sets SHIPKEY_ISSUER (Claude Code reads it in the plugin's .mcp.json) or adds a server of their own here.
+// sets SHIPKEY_ISSUER (Claude Code reads it in the plugin's .mcp.json) or adds a server of their own here. A declaration whose
+// URL can fall back to the demo issuer never carries the environment key.
 const MCP_HOSTS = {
   claude: (url) => ({
     title: "Claude Code",
     lines: [
-      `The plugin's server follows SHIPKEY_ISSUER: set it (and SHIPKEY_ENV_KEY where there is one) in the environment Claude Code starts in, e.g. "env" in settings.json, and restart.`,
-      "In Claude Code on the web, the network secret for the issuer's host (cloud-setup) already adds the environment key."
+      `The plugin's server follows SHIPKEY_ISSUER (set it in the environment Claude Code starts in, e.g. "env" in settings.json) and never sends the environment key, so it cannot reach the demo issuer.`,
+      "In Claude Code on the web, the network secret for the issuer's host (cloud-setup) adds the environment key to the plugin's server.",
+      "Elsewhere, to send the key, add a server of your own pinned to your issuer (.mcp.json, or ~/.claude.json for every project):",
+      JSON.stringify({ mcpServers: { "shipkey-issuer": { type: "http", url, headers: { "x-cloud-env-key": "${SHIPKEY_ENV_KEY}" } } } })
     ]
   }),
   codex: (url) => ({

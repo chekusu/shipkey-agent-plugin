@@ -57,7 +57,9 @@ describe("the plugin's files", () => {
 
   test("every host declares the issuer's MCP server, the demo's until the person names theirs", () => {
     const claude = json("plugins/shipkey/.mcp.json").mcpServers.shipkey;
-    expect(claude).toEqual({ type: "http", url: "${SHIPKEY_ISSUER:-https://demo.shipkey.dev}/mcp", headers: { "x-cloud-env-key": "${SHIPKEY_ENV_KEY:-}" } });
+    expect(claude).toEqual({ type: "http", url: "${SHIPKEY_ISSUER:-https://demo.shipkey.dev}/mcp" });
+    // The bundled server never sends the environment key: with SHIPKEY_ISSUER unset it is the demo issuer's.
+    expect(JSON.stringify(claude)).not.toContain("SHIPKEY_ENV_KEY");
     const codex = json("plugins/shipkey/.codex-plugin/plugin.json");
     expect(json(join("plugins/shipkey", codex.mcpServers)).mcpServers.shipkey).toEqual({ type: "http", url: "https://demo.shipkey.dev/mcp" });
     const cursor = json("plugins/shipkey/.cursor-plugin/plugin.json");

@@ -95,7 +95,7 @@ so the tools can be tried without a deployment. To use yours:
 
 | Host | |
 | --- | --- |
-| Claude Code | Set `SHIPKEY_ISSUER` (and `SHIPKEY_ENV_KEY` where there is one) in the environment Claude Code starts in, e.g. `env` in `settings.json`; the plugin's `.mcp.json` follows them |
+| Claude Code | Set `SHIPKEY_ISSUER` in the environment Claude Code starts in, e.g. `env` in `settings.json`; the plugin's `.mcp.json` follows it. It never sends the environment key (its fallback is the demo issuer): on the web the issuer host's network secret adds it, elsewhere `node shipkey-agent.mjs mcp --host claude` prints a server of your own, pinned to your issuer, that sends it |
 | Codex, Cursor, Gemini CLI, ChatGPT | Add a server named for your issuer in the host's own settings: `node shipkey-agent.mjs mcp --host codex` (or `cursor`, `gemini`, `chatgpt`) prints it for the issuer you set up |
 
 The environment key tells the server which environment asks (`x-cloud-env-key`, or a bearer token where the host can
