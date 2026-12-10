@@ -86,8 +86,8 @@ describe("the plugin's files", () => {
 
   test("nothing in the plugin knows a deployment", () => {
     // Hosts a public plugin may name: documentation examples, this project's own pages (and its demo issuer, which
-    // issues nothing), and standards.
-    const allowed = /^(([a-z0-9-]+\.)*example\.com|github\.com|shipkey\.dev|demo\.shipkey\.dev|www\.w3\.org|127\.0\.0\.1|api\.openai\.com|api\.github\.com|raw\.githubusercontent\.com)$/;
+    // issues nothing), standards, and Tailscale's installer (for joining a self-hosted node's tailnet).
+    const allowed = /^(([a-z0-9-]+\.)*example\.com|github\.com|shipkey\.dev|demo\.shipkey\.dev|www\.w3\.org|127\.0\.0\.1|api\.openai\.com|api\.github\.com|raw\.githubusercontent\.com|tailscale\.com)$/;
     const checked = [...files(plugin), join(root, ".claude-plugin/marketplace.json"), join(root, ".agents/plugins/marketplace.json"), join(root, ".cursor-plugin/marketplace.json"), join(root, "gemini-extension.json")]
       .filter((path) => !path.endsWith(".png") && !path.includes("/test/"));   // what is installed; the tests name made-up hosts
     expect(checked.length).toBeGreaterThan(12);
