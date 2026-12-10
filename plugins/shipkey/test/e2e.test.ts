@@ -37,6 +37,7 @@ let issuerUrl: string;
 let gatewayUrl: string;
 let plainUrl: string;     // an issuer that names no app and has a base path
 let strayUrl: string;     // something that is not an issuer
+let nodeUrl: string;      // a self-hosted node: says so, and names its gateway on its own origin
 let servers: { stop(force?: boolean): void }[] = [];
 let scratch: string;
 let seen: { path: string; headers: Record<string, string> }[] = [];
@@ -114,6 +115,12 @@ beforeAll(async () => {
     // Claims to be an issuer whose API lives somewhere else.
     if (path === "/elsewhere/.well-known/shipkey.json") return Response.json({ version: 1, name: "x", api: "https://other.example.com" });
     return Response.json({ ok: true, service: "something-else" });
+  });
+  nodeUrl = serve((request, origin) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/.well-known/shipkey.json") return Response.json({ version: 1, name: "Home node", rpId: "127.0.0.1", api: origin, apps: [], kind: "node", gateway: `${origin}/gateway` });
+    if (path === "/gateway/healthz") return Response.json({ ok: true, service: "shipkey-gateway" });
+    return Response.json({ error: "not_found" }, { status: 404 });
   });
   gatewayUrl = serve((request) => gateway.fetch(request, {
     GRANT_PUBLIC_KEYS: JSON.stringify([signing.x]),
@@ -221,6 +228,14 @@ describe("setup", () => {
     const text = await run("plain", ["setup", "--issuer", plainUrl]);
     expect(text.out).toContain("names no app");
     expect(text.out).toContain("Gateway:  not set");
+  });
+
+  test("a self-hosted node: its gateway is taken from what it says, and the tailnet is mentioned", async () => {
+    const done = await run("node", ["setup", "--issuer", nodeUrl, "--json"]);
+    expect(done.json).toMatchObject({ issuer: nodeUrl, kind: "node", gateway: `${nodeUrl}/gateway`, gatewayCheck: "checked" });
+    expect((await run("node", ["setup", "--issuer", nodeUrl])).out).toContain("Tailscale tailnet");
+    const plan = await run("node", ["cloud-setup", "--platform", "generic", "--ref", "main", "--json"]);
+    if (plan.code === 0) expect(JSON.stringify(plan.json.steps[0])).toContain("tag:shipkey-agent");
   });
 
   test("refuses what is not an issuer, not https, or points elsewhere", async () => {
