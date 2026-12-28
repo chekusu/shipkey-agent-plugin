@@ -767,6 +767,14 @@ describe("why the agent asks, and capabilities", () => {
     expect((await run("caps", ["wait", "--json"])).json.grant.live).toBe(true);
   });
 
+  test("need sends the task and the amount as fields, and refuses an amount it cannot read", async () => {
+    const paid = ["need", "mail.send", "--why", "six shots", "--title", "Render test", "--json"];
+    for (const bad of [["--max-usd", "eight"], ["--services", "fal"], ["--estimate-usd", "5"]]) {
+      expect((await run("caps", [...paid, ...bad])).code).toBe(2);
+    }
+    expect(existsSync(join(scratch, "caps", "caps", "waiting", "mail.send.json"))).toBe(false);
+  });
+
   test("need asks for a capability with its reason; exec --cap uses it once the owner approved", async () => {
     // No reason of its own (the one `why` saved is the grant's): nothing leaves this machine.
     const bare = await run("caps", ["need", "mail.send"]);
@@ -774,11 +782,15 @@ describe("why the agent asks, and capabilities", () => {
     expect(bare.err).toContain("--why");
     expect(existsSync(join(scratch, "caps", "caps", "waiting", "mail.send.json"))).toBe(false);
     expect((await run("caps", ["exec", "--cap", "mail.send", "--", "node", "-e", "0"])).code).toBe(3);
-    const asked = await run("caps", ["need", "mail.send", "--why", "send the digest to subscribers", "--json"]);
+    const asked = await run("caps", ["need", "mail.send", "--why", "send the digest to subscribers",
+      "--title", "Weekly digest", "--max-usd", "$2", "--estimate-usd", "0.5", "--services", "mail, openai", "--json"]);
     expect(asked).toMatchObject({ code: 2, json: { capability: "mail.send", status: "pending", opensIn: "app" } });
     expect(asked.json.link).toBe(`${issuerUrl}/#${asked.json.code}`);
     const found = await post(issuerUrl, "/approvals/find", { code: asked.json.code });
-    expect(found.data).toMatchObject({ why: "send the digest to subscribers", capability: { name: "mail.send" } });
+    expect(found.data).toMatchObject({
+      why: "send the digest to subscribers", capability: { name: "mail.send" },
+      title: "Weekly digest", spend: { limitUsd: 2, estimateUsd: 0.5, services: ["mail", "openai"] }
+    });
     expect((await run("caps", ["status", "--json"])).json.capabilities.waiting).toEqual([{ name: "mail.send", id: asked.json.id, code: asked.json.code, link: asked.json.link }]);
     expect((await run("caps", ["need", "mail.send", "--json"])).json).toMatchObject({ status: "pending", id: asked.json.id });
     await decide("approve", asked.json.id, asked.json.code);
