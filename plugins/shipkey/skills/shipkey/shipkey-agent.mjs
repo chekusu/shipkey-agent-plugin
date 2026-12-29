@@ -40,7 +40,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { qrSvg, qrText } from "./qr.mjs";
 
-export const VERSION = "0.5.2";
+export const VERSION = "0.5.3";
 const APP_SOURCE = "https://github.com/chekusu/shipkey-ios";
 const DOCS = "https://github.com/chekusu/shipkey/blob/main/docs/gateway.md";
 const PLUGIN_REPO = "chekusu/shipkey-agent-plugin";

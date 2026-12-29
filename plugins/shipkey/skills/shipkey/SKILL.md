@@ -53,8 +53,8 @@ shipkey-agent wait <pc-…> --timeout 86400                 # a pool change
 ```
 
 It ends when they decided: `0` approved, `1` rejected or lapsed, `2` still waiting. Then do the next step at once.
-Where the machine stands still while the session is idle (Claude Code on the web), the background task does too, and
-only a scheduled check wakes you: use the host's scheduler after 3, 10 and 20 minutes, then every 45 minutes until they
+Where the machine is shut down soon after your turn ends (Claude Code on the web: within minutes), the background task
+is stopped with it, and later only a scheduled check wakes you: use the host's scheduler after 3, 10 and 20 minutes, then every 45 minutes until they
 decided or the request lapsed, each check a `wait … --timeout 1`. Leave no longer gap: an approval nobody collects
 within an hour is lost. On a host without background tasks, run
 `wait` in the foreground and again while it exits `2`.
