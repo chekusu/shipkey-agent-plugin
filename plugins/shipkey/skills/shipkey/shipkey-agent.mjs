@@ -7,7 +7,7 @@
 //   setup --issuer <url> [--gateway <url>] [--provisioner <url>] [--env <name>] [--profile <name>] [--app-url <url>]
 //   request [--why <text>] [--note <text>] [--enroll-code <code>] [--capabilities <a,b>] [--open]
 //                                                                ask for a grant; prints the check code and the link
-//   wait [<deploy link or id> | <capability> | <pool change id>] [--timeout <seconds>]
+//   wait [<approval link> | <deploy or pool change id> | <capability>] [--timeout <seconds>]
 //                                                                until the owner decided (default: the grant request);
 //                                                                run in the background, its end tells the agent
 //   ensure [--wait <seconds>] [--why <text>]                     a live grant: reuse, renew, collect or ask
@@ -40,7 +40,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { qrSvg, qrText } from "./qr.mjs";
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.5.1";
 const APP_SOURCE = "https://github.com/chekusu/shipkey-ios";
 const DOCS = "https://github.com/chekusu/shipkey/blob/main/docs/gateway.md";
 const PLUGIN_REPO = "chekusu/shipkey-agent-plugin";
@@ -1018,9 +1018,22 @@ const commands = {
     const what = args.join(" ").trim();
     const timeout = flags.timeout ?? "300";
     if (/(^|[^a-z0-9-])ca-[0-9a-f]{24}(?![0-9a-f])/.test(what)) return commands.deploy({ ...flags, wait: timeout }, args);
+    const link = findLink(what, { loopback: true });
+    const code = link?.kind === "grant" ? link.value : /[A-Z]/.test(what) ? checkCode(what) : null;   // a capability's name is lowercase
+    if (code) {
+      // The link a request here was given: which one it is, by its check code.
+      const cfg = config();
+      const same = (item) => checkCode(item?.code) === code;
+      if (same(waitingFor(cfg))) return commands.wait(flags, []);
+      const asked = capabilityFiles(cfg).waiting.find(same);
+      if (asked) return commands.wait(flags, [asked.name]);
+      const change = read("pool-change.json");
+      if (change?.issuer === cfg.issuer && same(change)) return poolCommands.wait(cfg, flags, [change.id]);
+      throw new Failure("nothing_waits", `No request made here waits with the check code ${code} (\`status\` says what is held and what waits).`);
+    }
     if (/^pc-[a-z0-9]+$/.test(what)) return poolCommands.wait(config(), flags, args);
     if (what) {
-      const name = capabilityName(what, "wait [<deploy link or id> | <capability> | <pool change id>] [--timeout <seconds>]");
+      const name = capabilityName(what, "wait [<approval link> | <deploy or pool change id> | <capability>] [--timeout <seconds>]");
       const cfg = config();
       const where = capFiles(name);
       const held = [read(where.grant), grantFor(cfg)?.capabilities?.held?.includes(name) ? grantFor(cfg) : null].some((item) => sameIssuer(cfg, item) && live(item));
@@ -1340,7 +1353,7 @@ const commands = {
     let shown = null;
     if (approval.status === "pending") {
       const about = await http("GET", `${link.origin}/.well-known/shipkey.json`).catch(() => null);
-      shown = present({ issuer: link.api, apps: about?.status === 200 && Array.isArray(about.data?.apps) ? about.data.apps : [] }, link.url, flags, [...lines, "", "Tell the person a deploy waits for them, with this link. Do not look for another way to deploy.", waitHint(link.value)]);
+      shown = present({ issuer: link.api, apps: about?.status === 200 && Array.isArray(about.data?.apps) ? about.data.apps : [] }, link.url, flags, [...lines, "", "Tell the person a deploy waits for them, with this link. Do not look for another way to deploy.", waitHint(shellQuote(link.url))]);
     }
     say(flags, { ...approval, link: link.url, opensIn: shown?.opensIn ?? null }, shown?.text ?? lines.join("\n"));
     return approval.status === "pending" ? 2 : approval.status === "approved" || approval.status === "used" ? 0 : 1;
@@ -1536,7 +1549,7 @@ const USAGE = `shipkey-agent ${VERSION}: grants, approval links and the gateway 
   ensure [--wait <seconds>] [--why <text>] [--capabilities <a,b>]
                                  a live grant: reuse, renew, collect or ask (prints the approval link)
   request [--why <text>] [--note <text>]   ask for a grant
-  wait [<deploy link | id> | <capability> | <pool change id>] [--timeout <seconds>]
+  wait [<approval link> | <deploy or pool change id> | <capability>] [--timeout <seconds>]
                                  until the person decided (default: the grant); run it in the background
   why <text>                     why this environment asks: sent with the next requests and added to what waits
   need <capability> --why <text> [--title <text>] [--max-usd <n>] [--estimate-usd <n>] [--services <a,b>] [--wait <seconds>]
