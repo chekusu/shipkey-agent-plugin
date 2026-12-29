@@ -40,7 +40,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { qrSvg, qrText } from "./qr.mjs";
 
-export const VERSION = "0.5.1";
+export const VERSION = "0.5.2";
 const APP_SOURCE = "https://github.com/chekusu/shipkey-ios";
 const DOCS = "https://github.com/chekusu/shipkey/blob/main/docs/gateway.md";
 const PLUGIN_REPO = "chekusu/shipkey-agent-plugin";
@@ -1345,7 +1345,7 @@ const commands = {
       approved: `is approved until ${approval.expiresAt}; the workflow gets its token the next time it asks. If the run already stopped waiting, start it again before then${/^[\w.-]+\/[\w.-]+$/.test(approval.repository ?? "") && /^\d+$/.test(approval.runId ?? "") ? ` (gh run rerun ${approval.runId} --failed -R ${approval.repository})` : ""}, unless a newer commit replaced it`,
       used: "was approved and its token was handed out",
       rejected: "was rejected; this commit gets no token (a new commit asks again)",
-      lapsed: "lapsed without an answer; run the workflow again to ask again"
+      lapsed: approval.decidedAt ? "was approved, but no run used it in time; run the workflow again to ask again" : "lapsed without an answer; run the workflow again to ask again"
     };
     const lines = [
       `Deploy approval ${approval.id} ${words[approval.status] ?? `is ${approval.status}`}.`,
