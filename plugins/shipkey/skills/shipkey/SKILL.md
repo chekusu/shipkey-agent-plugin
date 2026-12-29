@@ -53,8 +53,10 @@ shipkey-agent wait <pc-…> --timeout 86400                 # a pool change
 ```
 
 It ends when they decided: `0` approved, `1` rejected or lapsed, `2` still waiting. Then do the next step at once.
-Where an idle session's machine can be stopped (Claude Code on the web), also schedule check-ins with the host's
-scheduler (after 10 minutes, then further apart), each a `wait … --timeout 1`. On a host without background tasks, run
+Where the machine stands still while the session is idle (Claude Code on the web), the background task does too, and
+only a scheduled check wakes you: use the host's scheduler after 3, 10 and 20 minutes, then every 45 minutes until they
+decided or the request lapsed, each check a `wait … --timeout 1`. Leave no longer gap: an approval nobody collects
+within an hour is lost. On a host without background tasks, run
 `wait` in the foreground and again while it exits `2`.
 
 ## Get a grant
