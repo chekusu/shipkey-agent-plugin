@@ -535,6 +535,8 @@ describe("approval links the agent comes across", () => {
     const id = await deployAsk("0123456789abcdef0123456789abcdef01234567");
     const line = `Waiting for a passkey approval: ${issuerUrl}/deploy#${id}`;
     const link = await run("main", ["link", line, "--json"]);
+    // The printed wait names the issuer: it works where none is set up.
+    expect((await run("not-set-up", ["deploy", line])).out).toContain(`wait '${issuerUrl}/deploy#${id}' --timeout 86400`);
     expect(link.json).toEqual({ kind: "deploy", value: id, issuer: issuerUrl, link: `${issuerUrl}/deploy#${id}`, opensIn: "app", opened: null });
 
     const state = await run("main", ["deploy", line, "--json"]);
@@ -796,7 +798,7 @@ describe("why the agent asks, and capabilities", () => {
     expect((await run("caps", ["need", "mail.send", "--json"])).json).toMatchObject({ status: "pending", id: asked.json.id });
     expect((await run("caps", ["need", "mail.send"])).out).toContain("wait mail.send --timeout 86400");
     // The agent waits in the background; the owner's decision ends it, and it says how to go on.
-    const waiting = run("caps", ["wait", "mail.send", "--timeout", "20", "--json"]);
+    const waiting = run("caps", ["wait", asked.json.link, "--timeout", "20", "--json"]);
     await Bun.sleep(300);
     await decide("approve", asked.json.id, asked.json.code);
     expect(await waiting).toMatchObject({ code: 0, json: { capability: "mail.send", status: "held" } });
@@ -821,7 +823,8 @@ describe("why the agent asks, and capabilities", () => {
     const asked = await run("caps", ["need", "dns.read", "--why", "check the records", "--json"]);
     expect(asked.code).toBe(2);
     await decide("reject", asked.json.id, asked.json.code);
-    const answer = await run("caps", ["wait", "dns.read", "--json"]);
+    const answer = await run("caps", ["wait", asked.json.code, "--json"]);
+    expect(await run("caps", ["wait", asked.json.link, "--json"])).toMatchObject({ code: 1, json: { error: "nothing_waits" } });
     expect(answer).toMatchObject({ code: 1, json: { status: "rejected" } });
     expect(existsSync(join(scratch, "caps", "caps", "waiting", "dns.read.json"))).toBe(false);
     // Waiting never asks: with nothing waiting it says so.
