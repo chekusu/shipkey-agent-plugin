@@ -40,6 +40,23 @@ shipkey-agent setup --issuer https://<issuer>            # add --gateway https:/
   reason. A `standing` one is remembered for the environment; a `once` one lasts this request only.
 - The person may untick or revoke anything at any time. A rejected or lapsed request is their answer.
 
+## Wait by yourself
+
+The person approves on their phone and expects you to go on. Never ask them to come back and say "approved". Right
+after you gave them a link, start the wait as a **background task** whose end wakes you, with the longest timeout:
+
+```
+shipkey-agent wait --timeout 86400                        # the grant
+shipkey-agent wait <capability> --timeout 86400           # a capability asked for with need
+shipkey-agent wait "<deploy link or id>" --timeout 86400  # a deploy
+shipkey-agent wait <pc-…> --timeout 86400                 # a pool change
+```
+
+It ends when they decided: `0` approved, `1` rejected or lapsed, `2` still waiting. Then do the next step at once.
+Where an idle session's machine can be stopped (Claude Code on the web), also schedule check-ins with the host's
+scheduler (after 10 minutes, then further apart), each a `wait … --timeout 1`. On a host without background tasks, run
+`wait` in the foreground and again while it exits `2`.
+
 ## Get a grant
 
 ```
@@ -50,8 +67,7 @@ shipkey-agent ensure --why "<what you are doing, in a sentence>"
 - Exit `2`: a request waits for the person. The output has a **check code**, an **approval link** and a **QR code**.
   Give the person the link and the check code, exactly as printed, and tell them to approve with their passkey. On an
   iPhone with the shipkey app the link opens the app; the QR code is for when they read you on another screen (print
-  it in a code block). Then run `shipkey-agent wait` (it returns when they decided, or after `--timeout` seconds;
-  run it again while it exits `2`).
+  it in a code block). Then wait for the answer yourself (above).
 - A new environment's request lapses after about 30 minutes; `ensure` then makes a new one with a new code.
 - If they give you an enrolment code for a new environment, pass it: `ensure --enroll-code <code>`.
 - Forgot the reason, or the task changed? `shipkey-agent why "<reason>"` adds it to what waits now (the person is
@@ -84,7 +100,7 @@ A provider that is not listed is not in the grant. Tell the person; do not look 
 
 ```
 shipkey-agent need <capability> --why "<why this task needs it now>"     # exit 0 held, 2 waits for the person
-shipkey-agent need <capability> --wait 300                               # after they approved, or to wait for it
+shipkey-agent wait <capability> --timeout 86400                          # in the background, until they decided
 shipkey-agent exec --cap <capability> -- ./send-digest.sh
 ```
 
@@ -108,10 +124,13 @@ bare check code or an approval id becomes something the person can open:
 
 ```
 shipkey-agent link "<the log line, link, check code or id>"      # the link, where it opens, and a QR code
-shipkey-agent deploy "<link or id>" --wait 600                   # the deploy approval's state: pending, approved, rejected
+shipkey-agent wait "<link or id>" --timeout 86400                # in the background, until they decided
+shipkey-agent deploy "<link or id>"                              # the deploy approval's state now: pending, approved, rejected
 ```
 
-Tell the person a deploy waits for them and give them the link. Then wait. Never try another way to deploy, never
+Tell the person a deploy waits for them and give them the link. Then wait, in the background. An approval is good for
+a limited time and one run: when the run stopped waiting before they approved, start it again (`wait` prints how),
+unless a newer commit replaced it. Never try another way to deploy, never
 remove the approval from a workflow or a rule, and never approve for them.
 
 ## The phone app
@@ -143,7 +162,7 @@ shipkey-agent pool wait                                   # the last change: app
 ```
 
 `add`, `set` and `remove` print a check code and a link (exit `2`): give both to the person, as for a grant, then
-`pool wait`. `--secret` is the *name* of a key the gateway already holds (its `GATEWAY_KEYS` or `POOL_SECRETS`), never a
+`wait <pc-…>`. `--secret` is the *name* of a key the gateway already holds (its `GATEWAY_KEYS` or `POOL_SECRETS`), never a
 key value: if the person wants a new key in a pool, they add the key to the gateway first. Before you add gifted
 credit or a plan key, check the provider's terms allow it to be used this way and note what you checked in `--terms`.
 Never put a consumer subscription's login (a Claude Pro or Max sign-in, say) in a pool: only API keys.

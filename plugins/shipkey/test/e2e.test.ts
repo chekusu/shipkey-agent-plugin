@@ -549,9 +549,10 @@ describe("approval links the agent comes across", () => {
       await Bun.sleep(300);
       await decideDeploy("approve", id);
     })();
-    const waited = await run("main", ["deploy", id, "--wait", "20", "--json"]);
+    const waited = await run("main", ["wait", line, "--timeout", "20", "--json"]);
     await approving;
     expect(waited).toMatchObject({ code: 0, json: { status: "approved", decidedBy: "passkey:owner" } });
+    expect((await run("main", ["deploy", id])).out).toContain("start it again before then");
   });
 
   test("a rejected deploy, an unknown one, and what is not a deploy link", async () => {
@@ -793,7 +794,12 @@ describe("why the agent asks, and capabilities", () => {
     });
     expect((await run("caps", ["status", "--json"])).json.capabilities.waiting).toEqual([{ name: "mail.send", id: asked.json.id, code: asked.json.code, link: asked.json.link }]);
     expect((await run("caps", ["need", "mail.send", "--json"])).json).toMatchObject({ status: "pending", id: asked.json.id });
+    expect((await run("caps", ["need", "mail.send"])).out).toContain("wait mail.send --timeout 86400");
+    // The agent waits in the background; the owner's decision ends it, and it says how to go on.
+    const waiting = run("caps", ["wait", "mail.send", "--timeout", "20", "--json"]);
+    await Bun.sleep(300);
     await decide("approve", asked.json.id, asked.json.code);
+    expect(await waiting).toMatchObject({ code: 0, json: { capability: "mail.send", status: "held" } });
     const held = await run("caps", ["need", "mail.send", "--json"]);
     expect(held).toMatchObject({ code: 0, json: { status: "held", in: "capability" } });
     expect(mode(join(scratch, "caps", "caps", "held", "mail.send.json"))).toBe(0o600);
@@ -815,9 +821,11 @@ describe("why the agent asks, and capabilities", () => {
     const asked = await run("caps", ["need", "dns.read", "--why", "check the records", "--json"]);
     expect(asked.code).toBe(2);
     await decide("reject", asked.json.id, asked.json.code);
-    const answer = await run("caps", ["need", "dns.read", "--json"]);
+    const answer = await run("caps", ["wait", "dns.read", "--json"]);
     expect(answer).toMatchObject({ code: 1, json: { status: "rejected" } });
     expect(existsSync(join(scratch, "caps", "caps", "waiting", "dns.read.json"))).toBe(false);
+    // Waiting never asks: with nothing waiting it says so.
+    expect(await run("caps", ["wait", "dns.read", "--json"])).toMatchObject({ code: 1, json: { error: "nothing_waits" } });
   });
 
   test("SHIPKEY_ENV_KEY_FILE gives a new container its environment key", async () => {
