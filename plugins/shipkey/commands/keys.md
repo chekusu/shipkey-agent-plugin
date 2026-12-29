@@ -5,7 +5,8 @@ description: Get a live shipkey grant for this session; prints the approval link
 Use the shipkey skill. Run `node "${CLAUDE_PLUGIN_ROOT}/skills/shipkey/shipkey-agent.mjs" ensure`.
 
 - If it says no deployment is set up, ask me for my issuer's address and run `setup --issuer <address>` first.
-- If it exits 2, show me the check code, the approval link and the QR code exactly as printed, then run `wait`.
+- If it exits 2, show me the check code, the approval link and the QR code exactly as printed, then run
+  `wait --timeout 86400` in the background and go on when it ends; do not ask me to tell you that I approved.
 - If it exits 0, tell me in one line what the grant gives and how long it lasts. Never print a token.
 
 $ARGUMENTS
