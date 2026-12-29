@@ -823,7 +823,7 @@ describe("why the agent asks, and capabilities", () => {
     const asked = await run("caps", ["need", "dns.read", "--why", "check the records", "--json"]);
     expect(asked.code).toBe(2);
     await decide("reject", asked.json.id, asked.json.code);
-    const answer = await run("caps", ["wait", asked.json.code, "--json"]);
+    const answer = await run("caps", ["wait", asked.json.code.replace("-", ""), "--json"]);
     expect(await run("caps", ["wait", asked.json.link, "--json"])).toMatchObject({ code: 1, json: { error: "nothing_waits" } });
     expect(answer).toMatchObject({ code: 1, json: { status: "rejected" } });
     expect(existsSync(join(scratch, "caps", "caps", "waiting", "dns.read.json"))).toBe(false);

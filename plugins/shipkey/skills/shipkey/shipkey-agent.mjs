@@ -1023,7 +1023,8 @@ const commands = {
     if (code) {
       // The link a request here was given: which one it is, by its check code.
       const cfg = config();
-      const same = (item) => checkCode(item?.code) === code;
+      const plain = (value) => checkCode(value)?.replace("-", "");
+      const same = (item) => plain(item?.code) === plain(code);
       if (same(waitingFor(cfg))) return commands.wait(flags, []);
       const asked = capabilityFiles(cfg).waiting.find(same);
       if (asked) return commands.wait(flags, [asked.name]);
